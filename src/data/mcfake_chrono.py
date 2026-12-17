@@ -1,19 +1,21 @@
-"""E5: MC-Fake'te kronolojik split'ler (notes/path_a_sizinti_eksenleri.md -> E5, eksen C).
+"""E5: chronological splits on MC-Fake.
 
-Zaman = ilk postun Snowflake zamani (E1 ile ayni). Zaman model girdisi DEGIL; sadece split'i kuruyor
-(zaman_mutlak probu kiyas icin raporlaniyor). Egitim / val / test = zamanca ilk %70 / sonraki %15 / son %15.
+Time = Snowflake time of the first post (as in E1). Time is NOT a model input; it only defines the split
+(the zaman_mutlak (absolute time) probe is reported for comparison). Train / val / test = first 70% / next 15% /
+last 15% in time.
 
-  C1 FULL global     tum haberler zamana gore siralanir
-  C2 MIXED global    ayni, MIXED alt kumesi
-  C3 FULL kaynak-ici her kaynak veri setinin kendi icinde son %15'i test ("gorulmemis donem", kaynak ve konu
-                     egitimde var; ayrilabilen zaman ekseni bu)
-  C4 MIXED kaynak-ici
+  C1 FULL global       all articles sorted by time
+  C2 MIXED global      same, MIXED subset
+  C3 FULL within-source  the last 15% of each source collection is the test set ("unseen period"; source and
+                       topic are present in training, so this is the separable time axis)
+  C4 MIXED within-source
 
-Global split'te test donemi kaynak / konu dagilimini degistiriyor (FULL'da test ~tamamen Covid): rapor test
-kumesinin kaynak ve konu dagilimini veriyor. Problar egitimsiz ya da hafif (E1 / E2 / E4 ile ayni):
-trivial'lar, goreli meta HGB, zaman_mutlak HGB, TF-IDF kNN, kullanici komsulugu. Kiyas: P1 / P2 (rastgele).
+In the global split the test period changes the source / topic distribution (on FULL the test set is almost
+entirely Covid): the report gives the source and topic distribution of the test set. Probes are training-free
+or light (as in E1 / E2 / E4): trivial baselines, relative-metadata HGB, absolute-time HGB, TF-IDF kNN, user
+neighbourhood. Reference: P1 / P2 (random).
 
-Kullanim:
+Usage:
     python -m src.data.mcfake_chrono data/processed/mcfake/graphs.pkl data/processed/mcfake/texts.pkl [--seeds 5]
 """
 
@@ -50,7 +52,7 @@ def specs(D, t):
             for p, x in zip(parts, chrono(t, idx[D.source[idx] == s])):
                 p.append(x)
         out[P] = (sub, tuple(np.sort(np.concatenate(p)) for p in parts))
-    for P, sub in (("P1", "FULL"), ("P2", "MIXED")):  # kiyas: 09'un rastgele split'i, seed 0
+    for P, sub in (("P1", "FULL"), ("P2", "MIXED")):  # reference: the random split of the MC-Fake experiments, seed 0
         out[P] = (sub, D.split_random(D.subsets[sub], 0))
     return out
 
@@ -59,7 +61,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("graphs_pkl")
     ap.add_argument("texts_pkl")
-    ap.add_argument("--seeds", type=int, default=5, help="HGB / stratified seed sayisi (split'ler deterministik)")
+    ap.add_argument("--seeds", type=int, default=5, help="number of HGB / stratified seeds (splits are deterministic)")
     args = ap.parse_args()
     t0 = time.time()
     D = Data(args.graphs_pkl)
@@ -72,17 +74,17 @@ def main():
                             dtype=np.float32).fit_transform(docs)
     A = E4.news_user_matrix(D)
     hub = {name: np.asarray(A[sub].sum(axis=0)).ravel() >= 3 for name, sub in D.subsets.items()}
-    print(f"hazir ({time.time() - t0:.0f} sn)")
+    print(f"ready ({time.time() - t0:.0f} s)")
 
     rows = []
     for P, (sub, (tr, va, te)) in specs(D, t).items():
         src_te = collections.Counter(np.array(D.sources)[D.source[te]])
         top_te = collections.Counter(np.array(D.topics)[D.topic[te]])
-        print(f"\n{P} ({sub}): egitim {len(tr)}, test {len(te)}, fake egitim / test {D.y[tr].mean():.3f} / {D.y[te].mean():.3f}, "
-              f"test gun araligi {t[te].min():.0f}-{t[te].max():.0f} (egitim {t[tr].min():.0f}-{t[tr].max():.0f})")
-        print("  test konulari: " + ", ".join(f"{k} {v / len(te):.1%}" for k, v in top_te.most_common()))
-        print("  test kaynaklari: " + ", ".join(f"{k} {v / len(te):.1%}" for k, v in src_te.most_common()))
-        print(f"  test kaynagi egitimde gorulen: {np.isin(D.source[te], D.source[tr]).mean():.1%}")
+        print(f"\n{P} ({sub}): train {len(tr)}, test {len(te)}, fake share train / test {D.y[tr].mean():.3f} / {D.y[te].mean():.3f}, "
+              f"test day range {t[te].min():.0f}-{t[te].max():.0f} (train {t[tr].min():.0f}-{t[tr].max():.0f})")
+        print("  test topics: " + ", ".join(f"{k} {v / len(te):.1%}" for k, v in top_te.most_common()))
+        print("  test sources: " + ", ".join(f"{k} {v / len(te):.1%}" for k, v in src_te.most_common()))
+        print(f"  test source seen in training: {np.isin(D.source[te], D.source[tr]).mean():.1%}")
         base = {"P": P, "test_fake": float(D.y[te].mean())}
         for seed in range(args.seeds):
             for m, (f1, auc) in D.trivials(tr, te, seed).items():
@@ -96,19 +98,19 @@ def main():
         r = E4.evaluate(D, A, hub[sub], tr, te)
         rows.append({**base, "seed": 0, "model": "kullanici", "f1": float("nan"), "auc": r["auc"],
                      "kapsama_hub": r["kapsama_hub"], "gorulen_pay": r["gorulen_pay"]})
-        print(f"  yakin kopya (cos>=0.9) {rows[-2]['cos>=0.9']:.1%} | hub kullanici kapsama {r['kapsama_hub']:.1%}, "
-              f"gorulen pay {r['gorulen_pay']:.1%} ({time.time() - t0:.0f} sn)")
+        print(f"  near duplicates (cos>=0.9) {rows[-2]['cos>=0.9']:.1%} | hub-user coverage {r['kapsama_hub']:.1%}, "
+              f"seen share {r['gorulen_pay']:.1%} ({time.time() - t0:.0f} s)")
 
     def agg(P, m, key):
         v = [r[key] for r in rows if r["P"] == P and r["model"] == m]
         return S.fmean(v) if v else float("nan")
 
     for key, title in (("f1", "macro-F1"), ("auc", "AUC")):
-        print(f"\n## {title} (HGB / stratified: {args.seeds} seed ortalamasi; kNN / kullanici deterministik)")
+        print(f"\n## {title} (HGB / stratified: mean over {args.seeds} seeds; kNN / user neighbourhood deterministic)")
         print(f"{'':6s}" + "".join(f"{m:>14s}" for m in MODELS))
         for P in ("P1", "C1", "C3", "P2", "C2", "C4"):
             print(f"{P:6s}" + "".join(f"{agg(P, m, key):>14.3f}" for m in MODELS))
-    print(f"\nsure: {time.time() - t0:.0f} sn")
+    print(f"\ntime: {time.time() - t0:.0f} s")
 
 
 if __name__ == "__main__":

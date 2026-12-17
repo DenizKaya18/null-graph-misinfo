@@ -1,29 +1,31 @@
-"""E10: Twitter15 / Twitter16 (Ma ve ark. 2017 ham agaclari) - ucuncu veri kumesi adayi: Path A kisayol problari +
-E7 / E9'un yapi x zaman null testleri (danisman 22 Ekim: "gercek cok seviyeli yayilim yapisi sunan bir veri kumesi";
-konferans raporu: "ucuncu veri kumesi"). notes/dataset_twitter1516.md, notes/path_a_sizinti_eksenleri.md -> E10.
+"""E10: Twitter15 / Twitter16 (raw trees of Ma et al., 2017) - shortcut probes + the structure x time null tests of
+E7 / E9 on a dataset with multi-level propagation structure.
 
-Veri: rumdetect2017.zip (Dropbox, API gerekmez; BiGCN / RvNN reposu) -> rumor_detection_acl2017/twitter1{5,6}/
-  label.txt          'etiket:kaynak tweet ID' (non-rumor / true / false / unverified, dengeli)
-  source_tweets.txt  kaynak tweet metni (diger tweet'lerin metni yok)
-  tree/<id>.txt      "['uid', 'tweet ID', 'gecikme (dk)']->[...]" kenarlari; ilk satir ROOT -> kaynak
-Dugum = (uid, tweet ID, gecikme) uclusu: retweet'ler kaynagin tweet ID'sini retweet eden uid ile tasiyor. Oz-dongu
-atlanir, ikinci ebeveyn (ayni ucluye ikinci kenar) yok sayilir, kokten erisilemeyen dugum koke baglanir.
-Sira: kokten baslayip sinirdaki en erken dugum (E9 ile ayni). Etiketler PHEME sirasina eslenir
-(non-rumor -> 0, true -> 1, false -> 2, unverified -> 3), boylece E9'un rumour / 4sinif / veracity gorevleri aynen.
+Data: rumdetect2017.zip (Dropbox, no API needed; Bi-GCN / RvNN repository) -> rumor_detection_acl2017/twitter1{5,6}/
+  label.txt          'label:source tweet ID' (non-rumor / true / false / unverified, balanced)
+  source_tweets.txt  source tweet text (no text for the other tweets)
+  tree/<id>.txt      "['uid', 'tweet ID', 'delay (min)']->[...]" edges; the first line is ROOT -> source
+Node = (uid, tweet ID, delay) triple: retweets carry the source's tweet ID with the retweeting uid. Self-loops are
+skipped, a second parent (second edge into the same triple) is ignored, nodes unreachable from the root are attached
+to the root. Order: from the root, the earliest node on the frontier (as in E9). Labels are mapped to the PHEME order
+(non-rumor -> 0, true -> 1, false -> 2, unverified -> 3), so E9's rumour / 4sinif (four-class) / veracity tasks apply
+unchanged.
 
-Ozellikler: news_x yerine "meta" (log dugum, log farkli uid, E9'un 4 zamansal ozelligi; profil yok), E7'nin S / Z / J,
-TS-Null / DP-Null. Path A problari: zaman_mutlak (kaynak tweet ID'sinden snowflake zamani; Pelrine 2021),
-kaynak_hesap_cogunlugu (kok uid'i), metin_kNN (kaynak metni TF-IDF, 08 Ek 2 ile ayni).
+Features: "meta" instead of news_x (log nodes, log distinct uids, E9's 4 temporal features; no profile), E7's S / Z / J,
+TS-Null / DP-Null. Shortcut probes: zaman_mutlak (Snowflake time from the source tweet ID; Pelrine et al., 2021),
+kaynak_hesap_cogunlugu (source-account majority, root uid), metin_kNN (source text TF-IDF, same rules as the PHEME
+text probe).
 
-Protokoller: random (alt kume icinde etikete gore tabakali 70 / 30, 5 seed) ve 'loeo' = olay-ayrik 5 katman.
-Olaylar: BiGCN reposunun data/Twitter1x/Twitter1x_label_All.txt 2. sutunu (--events; Twitter15 298, Twitter16 182 olay,
-HER OLAY TEK ETIKETLI -> Ma 2017 kaynak tweet etiketini olay etiketinden turetmis). Olaylar boyuta gore en hafif
-katmana atanir (seed'den bagimsiz). --events verilmezse yedek: kaynak metni TF-IDF kosinus >= --cos ile birlesen
-bilesenler (union-find; Twitter15'te 1490 tweet -> 1270 bilesen, gruplama zayif).
-Ek kehanet tabani: olay_cogunlugu (egitimde gorulen olayin etiketi; random'da olay sizintisinin tavani).
+Protocols: random (stratified by label within the subset, 70 / 30, 5 seeds) and 'loeo' = 5 event-disjoint folds.
+Events: column 2 of data/Twitter1x/Twitter1x_label_All.txt in the Bi-GCN repository (--events; Twitter15 298, Twitter16
+182 events, EVERY EVENT HAS A SINGLE LABEL -> Ma et al. derived the source-tweet label from the event label). Events are
+assigned to the lightest fold by size (independent of the seed). Fallback without --events: components joined by
+source text TF-IDF cosine >= --cos (union-find; on Twitter15 1490 tweets -> 1270 components, weak grouping).
+Additional oracle baseline: olay_cogunlugu (event majority: the label of an event seen in training; the ceiling of
+event leakage under random splits).
 
-Kullanim (yerel, CPU, ~dakikalar):
-    python -m src.data.twitter1516_probe <rumor_detection_acl2017 dizini> --dataset twitter15 --out results/e10_t15.pkl
+Usage (local, CPU, ~minutes):
+    python -m src.data.twitter1516_probe <rumor_detection_acl2017 dir> --dataset twitter15 --out results/e10_t15.pkl
     python -m src.models.pheme_deep_threads --report results/e10_t15.pkl
 """
 
@@ -47,12 +49,12 @@ from src.models.pheme_deep_threads import (HGB_TASKS, SUBSETS, auc_bin, depth_of
 LABEL_MAP = {'non-rumor': 0, 'true': 1, 'false': 2, 'unverified': 3}
 NODE = re.compile(r"\['([^']*)', '([^']*)', '([^']*)'\]")
 MODELS = ['meta', 'Emp S+Z+J', 'statik S+Z', 'TS-Null', 'DP-Null', 'S', 'J', 'meta+SZJ', 'meta+DP-Null', 'zaman_mutlak']
-# null seed tekrarlari (--only-null): null agaca bagli modeller + Emp (kontrol: null seed'den bagimsiz olmali)
+# null-seed repetitions (--only-null): models that depend on the null tree + Emp (check: must not depend on the null seed)
 NULL_MODELS = ['Emp S+Z+J', 'TS-Null', 'DP-Null', 'meta+SZJ', 'meta+DP-Null']
 
 
 def read_tree(path):
-    """-> (parent [n], t [n] sn, uid listesi, istatistik); kok = 0, zaman-topolojik sirada."""
+    """-> (parent [n], t [n] seconds, list of uids, statistics); root = 0, in time-topological order."""
     st = collections.Counter()
     par, children, root = {}, collections.defaultdict(list), None
     with open(path, encoding='utf8') as f:
@@ -100,7 +102,7 @@ def clean(t):
 
 
 def balanced_folds(groups, k=5):
-    """Gruplari buyukten kucuge en hafif katmana ata -> katman adi dizisi."""
+    """Assign groups, largest first, to the lightest fold -> array of fold names."""
     sizes = collections.Counter(groups)
     load, fold_of = [0] * k, {}
     for c, s in sorted(sizes.items(), key=lambda x: (-x[1], str(x[0]))):
@@ -111,12 +113,12 @@ def balanced_folds(groups, k=5):
 
 
 def claim_folds(TF, k=5, cos=0.5):
-    """Kosinus >= cos olan kaynak metinleri birlestir (union-find) -> bilesen katmanlari."""
+    """Join source texts with cosine >= cos (union-find) -> component folds."""
     return balanced_folds(claim_components(TF, cos), k)
 
 
 def claim_components(TF, cos=0.5):
-    """Kosinus >= cos olan kaynak metinleri birlestir (union-find) -> bilesen kimligi dizisi."""
+    """Join source texts with cosine >= cos (union-find) -> array of component ids."""
     S = (TF @ TF.T).tocoo()
     up = list(range(TF.shape[0]))
 
@@ -177,10 +179,10 @@ def build(root_dir, dataset, null_seed=0, cos=0.5, events_path=None):
             ev = {r[2]: r[1] for r in (line.rstrip('\n').split('\t') for line in f)}
         T['ev_id'] = np.array([ev[i] for i in ids])
         T['event'], sizes = balanced_folds(T['ev_id'])
-        T['group_kind'] = 'olay'
+        T['group_kind'] = 'event'
     else:
         T['event'], sizes = claim_folds(T['TF'], cos=cos)
-        T['group_kind'] = f'iddia kumesi (cos >= {cos})'
+        T['group_kind'] = f'claim cluster (cos >= {cos})'
     T['n_claims'], T['max_claim'] = len(sizes), max(sizes.values())
     (S_e, Z, J_e), (_, _, J_t), (S_d, _, J_d) = T['feat']['emp'], T['feat']['ts'], T['feat']['dp']
     M = np.array(meta, dtype=np.float64)
@@ -195,7 +197,7 @@ def build(root_dir, dataset, null_seed=0, cos=0.5, events_path=None):
 
 
 def run_extra(T, seeds):
-    """Egitimsiz / HGB'siz Path A problari: kaynak hesap cogunlugu, kaynak metni kNN (08 Ek 2 ile ayni kurallar)."""
+    """Shortcut probes without training / HGB: source-account majority, source-text kNN (same rules as the PHEME probe)."""
     rows = []
     for task in HGB_TASKS:
         y, k, ok = task_labels(T, task)
@@ -204,7 +206,7 @@ def run_extra(T, seeds):
             idx = np.intersect1d(sidx, ok)
             for P, grp, seed, tr, te in hgb_splits(idx, y, T['event'], seeds):
                 base = {'stage': 'hgb', 'task': task, 'subset': sub, 'P': P, 'grp': grp, 'seed': seed, 'n_te': len(te)}
-                # grup cogunlugu: egitimde gorulen hesabin / olayin cogunluk sinifi, sinif-1 orani (ikili skor)
+                # group majority: majority class of the account / event seen in training, share of class 1 (binary score)
                 for name, group in (('kaynak_hesap_cogunlugu', T['src_uid']), ('olay_cogunlugu', T.get('ev_id'))):
                     if group is None:
                         continue
@@ -220,7 +222,7 @@ def run_extra(T, seeds):
                             pred[j], score[j], seen[j] = np.bincount(g, minlength=k).argmax(), np.mean(np.array(g) == 1), True
                     rows.append({**base, 'model': name, 'f1': f1m(y[te], pred, k),
                                  'auc': auc_bin(y[te], score) if k == 2 else float('nan'), 'gorulen': float(seen.mean())})
-                # kNN (k = 10, benzerlik agirlikli, sinif onseline gore dengelenmis)
+                # kNN (k = 10, similarity-weighted, balanced by the class prior)
                 Sim = (T['TF'][te] @ T['TF'][tr].T).toarray()
                 kk = min(10, len(tr) - 1)
                 part = np.argpartition(-Sim, kk, axis=1)[:, :10]
@@ -239,14 +241,14 @@ def run_extra(T, seeds):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('root', help='rumor_detection_acl2017 dizini')
+    ap.add_argument('root', help='rumor_detection_acl2017 directory')
     ap.add_argument('--dataset', default='twitter15', choices=['twitter15', 'twitter16'])
     ap.add_argument('--out', required=True)
     ap.add_argument('--seeds', type=int, default=5)
-    ap.add_argument('--events', help='BiGCN Twitter1x_label_All.txt (olay ID = 2. sutun); yoksa iddia kumeleri')
-    ap.add_argument('--cos', type=float, default=0.5, help='--events yoksa: iddia kumesi esigi (TF-IDF kosinus)')
+    ap.add_argument('--events', help='Bi-GCN Twitter1x_label_All.txt (event ID = column 2); otherwise claim clusters')
+    ap.add_argument('--cos', type=float, default=0.5, help='without --events: claim-cluster threshold (TF-IDF cosine)')
     ap.add_argument('--null-seed', type=int, default=0)
-    ap.add_argument('--only-null', action='store_true', help='sadece NULL_MODELS, ek problar yok (null seed tekrari)')
+    ap.add_argument('--only-null', action='store_true', help='only NULL_MODELS, no extra probes (null-seed repetition)')
     ap.add_argument('--B', type=int, default=10000)
     args = ap.parse_args()
     t0 = time.time()
@@ -256,16 +258,16 @@ def main():
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         st = T['stats']
-        print(f'{args.dataset}: oz-dongu {st["self_loop"]}, ikinci ebeveyn {st["multi_parent"]}, koke baglanan '
-              f'{st["unreachable_to_root"]}, ebeveynden once zamanli {st["time_inversions"]} dugum')
-        print(f'{len(T["y4"])} agac, {T["n_nodes"].sum()} dugum')
+        print(f'{args.dataset}: self-loops {st["self_loop"]}, second parents {st["multi_parent"]}, attached to root '
+              f'{st["unreachable_to_root"]}, timed before parent {st["time_inversions"]} nodes')
+        print(f'{len(T["y4"])} trees, {T["n_nodes"].sum()} nodes')
         describe(T, tree_lines=False)
         days = (T['t_abs'].max() - T['t_abs'].min()) / 86400e3
-        print(f'gruplar = {T["group_kind"]}: {T["n_claims"]}, en buyugu {T["max_claim"]} kaynak tweet | '
-              f'farkli kaynak hesap {len(set(T["src_uid"]))} | kaynak zaman araligi {days:.0f} gun')
+        print(f'groups = {T["group_kind"]}: {T["n_claims"]}, largest {T["max_claim"]} source tweets | '
+              f'distinct source accounts {len(set(T["src_uid"]))} | source time span {days:.0f} days')
         for f in sorted(set(T['event'])):
             m = T['event'] == f
-            print(f'  {f}: n {m.sum()} | etiket {np.bincount(T["y4"][m], minlength=4).tolist()}')
+            print(f'  {f}: n {m.sum()} | labels {np.bincount(T["y4"][m], minlength=4).tolist()}')
     print(buf.getvalue(), flush=True)
     R = {'config': {'dataset': args.dataset, 'cos': args.cos, 'events': bool(args.events)}, 'describe': buf.getvalue(), 'done': {('hgb',)},
          'hgb_models': MODELS + ['kaynak_hesap_cogunlugu', 'olay_cogunlugu', 'metin_kNN']}
@@ -273,7 +275,7 @@ def main():
     os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
     with open(args.out, 'wb') as f:
         pickle.dump(R, f)
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.out}')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.out}')
     from src.models.pheme_deep_threads import report
     report(R, args.B)
 

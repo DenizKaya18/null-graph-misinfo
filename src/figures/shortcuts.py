@@ -1,13 +1,14 @@
-"""Sekil (kisayollar; makalede §4.1'deki sekil): (RQ1; paper/results.md §4.1, Tablo 2).
+"""Figure (shortcuts; paper §4.1, RQ1).
 
-(a) Rastgele split -> held-out dususu (Bi-GCN Twitter15/16 ve Weibo, ince ayarli dil modelleri PHEME). Satir basina
-    sans cizgisi. Tek renkli (gri / koyu): renkli seriler yalniz (b)'de, iki panelde ayni renk farkli anlam tasimasin.
-(b) Held-out rumour AUC: yalniz kaynak gonderi zamani, elle agac ozellikleri (HGB), metadata, Bi-GCN.
+(a) Drop from random split to held-out groups (Bi-GCN on Twitter15/16 and Weibo, fine-tuned language models on
+    PHEME). A chance tick per row. Monochrome (grey / dark): coloured series appear only in (b), so that the same
+    colour never carries different meanings in the two panels.
+(b) Held-out rumour AUC: source posting time alone, hand-crafted tree features (HGB), metadata, Bi-GCN.
 
-Degerler tek bir sonuc dosyasindan gelmiyor (E9-E13 farkli koşular); paper/figures/shortcuts_data.csv her degerin kaynagini
-(Tablo 2 / notes/path_a_sizinti_eksenleri.md bolumu) tasiyor. Sayi degisirse once CSV, sonra bu script.
+The values do not come from a single result file (E9-E13 are separate runs); paper/figures/shortcuts_data.csv gives
+the source of every value. If a number changes, update the CSV first, then rerun this script.
 
-Kullanim:
+Usage:
     python -m src.figures.shortcuts [--data paper/figures/shortcuts_data.csv] [--out paper/figures/shortcuts.pdf] [--png]
 """
 
@@ -23,11 +24,11 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
 INK, INK2, GRID = '#0b0b0b', '#52514e', '#e4e3df'
-# (a) tek renkli
+# (a) monochrome
 A_STYLE = {'random': dict(marker='o', mfc='white', mec=INK2, color=INK2),
            'held-out': dict(marker='o', mfc=INK, mec=INK, color=INK),
            'held-out + time-matched': dict(marker='D', mfc=INK, mec=INK, color=INK)}
-# (b) dataviz varsayilan kategorik slot 1-4, sabit sira + ayri marker sekilleri
+# (b) default categorical slots 1-4, fixed order + distinct marker shapes
 B_SERIES = ['posting time only', 'tree features (HGB)', 'metadata', 'Bi-GCN']
 B_STYLE = {'posting time only': ('#2a78d6', 'o'), 'tree features (HGB)': ('#eb6834', 's'),
            'metadata': ('#1baf7a', '^'), 'Bi-GCN': ('#eda100', 'D')}
@@ -67,7 +68,7 @@ def panel_a(ax, rows):
         for s, x in v.items():
             st = A_STYLE[s]
             ax.plot(x, i, ls='none', ms=5, mew=1.1, marker=st['marker'], mfc=st['mfc'], mec=st['mec'], zorder=3)
-        # yalniz ilk ve son deger etiketli (secici dogrudan etiket)
+        # only the first and last values are labelled (selective direct labels)
         lo_s = min(v, key=v.get)
         ax.annotate(f'{v[lo_s]:.2f}', (v[lo_s], i), xytext=(0, 5.5), textcoords='offset points', ha='center',
                     fontsize=6, color=INK2)
@@ -127,7 +128,7 @@ def main():
     fig.savefig(args.out, bbox_inches='tight')
     if args.png:
         fig.savefig(os.path.splitext(args.out)[0] + '.png', dpi=200, bbox_inches='tight')
-    print(len(rows), 'deger ->', args.out)
+    print(len(rows), 'values ->', args.out)
 
 
 if __name__ == '__main__':

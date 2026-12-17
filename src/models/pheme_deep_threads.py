@@ -1,36 +1,35 @@
-"""E9: PHEME derin thread'ler - yayilim yapisi derin agaclarda ise yariyor mu? (danisman 22 Ekim degerlendirmesi,
-madde 2: "en az 20 dugum ve en az 3 derinlik iceren thread'lerde graf yapisi gercekten ise yariyor mu";
-notes/path_a_sizinti_eksenleri.md -> E9, eksen F / Path C).
+"""E9: deep PHEME threads - does propagation structure help on deep trees?
 
-Neden: MC-Fake agaclari yildiz (medyan maks. derinlik 1), E7 / E8 / E8b'nin "yapi katkisiz" sonucu veri
-kumesinin yapisal yoksullugundan geliyor olabilir. PHEME reply agaclarinin p90'i derinlik 8. Ayni iki testi
-(E7: elle ozellik + null agac, HGB; E8: GNN null graflarla) PHEME'de, derin alt kumede ayrica yapiyoruz.
+Why: MC-Fake trees are stars (median max. depth 1), so the "no structural contribution" result of E7 / E8 / E8b
+could come from the structural poverty of that dataset. The p90 depth of PHEME reply trees is 8. The same two tests
+(E7: hand-crafted features + null trees, HGB; E8: GNN on null graphs) are run on PHEME, separately on the deep subset.
 
-Agac (08 Bolum 3 ile ayni kurallar): kaynak tweet = dugum 0; JSON'u olan reaksiyonlar; structure.json'daki
-ebeveyn, JSON'u olmayan ara dugumler atlanarak en yakin mevcut ataya baglanir, structure.json'da olmayan
-reaksiyon kaynaga baglanir. Dugum sirasi: kokten baslayip sinirdaki en erken dugum (ebeveyn hep cocuktan once,
-zaman sirasina en yakin topolojik sira) - E7'nin ts_null / dp_null fonksiyonlari bu sirayi bekliyor.
-Derinlik agactaki kenar sayisi (08'de structure.json derinligiydi; silinmis ara dugumler sayilmiyor, ayni tanim
-null agaclarda da yeniden hesaplanabilsin diye).
+Tree (same rules as the PHEME parser): source tweet = node 0; reactions that have a JSON file; the parent from
+structure.json, where intermediate nodes without JSON are skipped and the node is attached to the nearest existing
+ancestor; reactions missing from structure.json are attached to the source. Node order: from the root, the earliest
+node on the frontier (the parent always precedes the child; the topological order closest to time order) - E7's
+ts_null / dp_null functions expect this order. Depth = number of edges in the tree (not the structure.json depth;
+deleted intermediate nodes are not counted, so that the same definition can be recomputed on null trees).
 
-Alt kumeler (gercek agactan): hepsi | orta: n >= 10 ve maks. derinlik >= 2 | derin: n >= 20 ve maks. derinlik >= 3.
+Subsets (from the real tree): hepsi (all) | orta (medium): n >= 10 and max. depth >= 2 | derin (deep): n >= 20 and
+max. depth >= 3.
 
-(A) HGB (E7'nin PHEME karsiligi, egitim CPU): ozellikler E7'nin S (yapi) / Z (zaman cok-kumesi) / J (yapi x zaman)
-    gruplari + 08'in 10 boyutlu news_x'i. Null agaclar TS-Null (topoloji sabit, zamanlar karisik -> sadece J
-    bozulur) ve DP-Null (zamanlar + cikis dereceleri sabit, ebeveynler yeniden secilir -> S'nin derinlik kismi ve
-    J bozulur). Gorevler: rumour (ikili, Mu ve ark. 2023), 4sinif (08 protokolu), veracity (sadece rumour'lar,
-    3 sinif). Split'ler alt kume icinde: rastgele (etikete gore tabakali 70 / 30) ve LOEO (test = olay).
-(B) GNN (E8'in PHEME karsiligi, GPU): 08'in b'si (2x SAGEConv(64) -> mean+max pool -> news_x ile concat), 08'in
-    egitim dongusu ve 08'in split'leri (make_split / make_loeo_split birebir). Tum thread'lerle egitilir, test
-    kumesi alt kumelere ayrilarak olculur. Graf varyantlari emp / ts / dp / kenarsiz (E8 ile ayni anlam);
-    dugum ozellikleri 08'in 7 boyutu (yazar profili 4 + log dt + kaynak bayragi + log derinlik).
-    Modeller: b' (news_x MLP), b_<graf>, gn_<graf> (graf dali + log dugum sayisi, news_x yok; E8b).
-    Gorevler rumour ve 4sinif; her ikisinde 'auc' = rumour AUC (4sinif'ta 1 - p(non-rumour)).
+(A) HGB (the PHEME counterpart of E7, CPU training): features are E7's S (structure) / Z (time multiset) / J
+    (structure x time) groups + the 10-dimensional PHEME news_x. Null trees TS-Null (fixed topology, shuffled times ->
+    only J is broken) and DP-Null (times + out-degrees fixed, parents re-drawn -> the depth part of S and J are
+    broken). Tasks: rumour (binary, Mu et al., 2023), 4sinif (four-class), veracity (rumours only, 3 classes).
+    Splits within the subset: random (stratified by label, 70 / 30) and LOEO (test = one event).
+(B) GNN (the PHEME counterpart of E8, GPU): the PHEME b (2x SAGEConv(64) -> mean+max pool -> concat with news_x), its
+    training loop and its splits (make_split / make_loeo_split exactly). Trained on all threads; the test set is
+    evaluated per subset. Graph variants emp / ts / dp / kenarsiz (edgeless; same meaning as in E8);
+    the 7 node features of the PHEME GNN (4 author-profile features + log dt + source flag + log depth).
+    Models: b' (news_x MLP), b_<graph>, gn_<graph> (graph branch + log number of nodes, no news_x; E8b).
+    Tasks rumour and 4sinif; in both 'auc' = rumour AUC (for 4sinif 1 - p(non-rumour)).
 
-Sonuc satirlari {stage, task, subset, P, grp, seed, model, f1, auc, n_te} -> cluster_bootstrap.from_rows ile olay
-GA'lari. --out pickle'i devam ettirilebilir (HGB asamasi tek parca, GNN her kosudan sonra kaydedilir).
+Result rows {stage, task, subset, P, grp, seed, model, f1, auc, n_te} -> event CIs with cluster_bootstrap.from_rows.
+The --out pickle is resumable (the HGB stage is one piece, the GNN is saved after every run).
 
-Kullanim (Colab; parsed_threads.pkl = 08 Bolum 1'in Drive onbellegi):
+Usage (Colab; parsed_threads.pkl = cache of src.data.pheme_parse on Drive):
     python -m src.models.pheme_deep_threads <Drive>/data/parsed_threads.pkl --out results/14_pheme_deep.pkl
         [--stages hgb gnn] [--seeds 5] [--epochs 200] [--models ...] [--tasks rumour 4sinif]
     python -m src.models.pheme_deep_threads --report results/14_pheme_deep.pkl
@@ -55,19 +54,19 @@ from src.data.mcfake_null_models import dp_null, features as tree_features, ts_n
 LABELS = ['non-rumour', 'true-rumour', 'false-rumour', 'unverified-rumour']
 LABEL2IDX = {l: i for i, l in enumerate(LABELS)}
 TIME_FMT = '%a %b %d %H:%M:%S %z %Y'
-SUBSETS = {'hepsi': (0, 0), 'orta': (10, 2), 'derin': (20, 3)}  # (min dugum, min maks. derinlik)
+SUBSETS = {'hepsi': (0, 0), 'orta': (10, 2), 'derin': (20, 3)}  # (min nodes, min max. depth)
 HGB_TASKS = ['rumour', '4sinif', 'veracity']
 HGB_MODELS = ['news_x', 'Emp S+Z+J', 'statik S+Z', 'TS-Null', 'DP-Null', 'S', 'J', 'news_x+SZJ', 'news_x+DP-Null']
 GNN_TASKS = ['rumour', '4sinif']
 VARIANTS = ['emp', 'ts', 'dp', 'kenarsiz']
-# Oncelik sirasi: kosu yarida kalirsa once en cok soru cevaplayanlar biter
+# priority order: if a run is interrupted, the most informative models are finished first
 GNN_MODELS = ["b'", 'b_emp', 'b_dp', 'b_ts', 'b_kenarsiz', 'gn_emp', 'gn_dp', 'gn_ts', 'gn_kenarsiz']
 SEEDS = [0, 1, 2, 3, 4]
 NODE_DIM = 7
-MIN_TEST = 5  # alt kume x olay testinde bundan az thread -> satir yazilmaz
+MIN_TEST = 5  # fewer threads in a subset x event test -> no row is written
 
 
-# --- 08 Bolum 2 / 3: news_x ve agac ---------------------------------------------------------------------
+# --- PHEME news_x and tree -------------------------------------------------------------------------------
 
 def log1p(x):
     return math.log1p(max(x, 0))
@@ -91,7 +90,7 @@ def user_vec(u):
 
 
 def temporal_features(deltas):
-    # 08 Bolum 2 (= 07 Bolum 6) ile birebir
+    # identical to the original PHEME news_x
     if len(deltas) == 0:
         return [0.0, 0.0, 0.0, 0.0]
     duration = deltas[-1] - deltas[0]
@@ -123,8 +122,8 @@ def tweet_id(tw):
 
 
 def tree_of(th, with_tweets=False):
-    """Thread -> (parent [n], t [n] sn kaynaga gore, ux [n x 4], istatistik); zaman-topolojik sirada, kok = 0.
-    with_tweets: + dugum sirasindaki tweet JSON'lari (E13 metin baseline'i)."""
+    """Thread -> (parent [n], t [n] seconds after the source, ux [n x 4], statistics); time-topological order, root = 0.
+    with_tweets: + the tweet JSONs in node order (E13 text baselines)."""
     src = th['source_tweet']
     root = tweet_id(src)
     tweets = {root: src}
@@ -173,7 +172,7 @@ def tree_of(th, with_tweets=False):
         order.append(u)
         for c in children[u]:
             heapq.heappush(heap, (dt[c], c))
-    rest = sorted((k for k in tweets if k not in seen), key=lambda k: dt[k])  # dongu: koke bagla
+    rest = sorted((k for k in tweets if k not in seen), key=lambda k: dt[k])  # cycle: attach to the root
     st['cycle_to_root'] += len(rest)
     for k in rest:
         att[k] = root
@@ -193,13 +192,13 @@ def tree_of(th, with_tweets=False):
 
 def depth_of(parent):
     d = np.zeros(len(parent), dtype=np.int64)
-    for v in range(1, len(parent)):  # ebeveyn hep once
+    for v in range(1, len(parent)):  # the parent always comes first
         d[v] = d[parent[v]] + 1
     return d
 
 
 def build(threads, null_seed=0):
-    """Tum thread'ler: etiketler, olaylar, news_x, agaclar + null agaclar, elle ozellikler (S, Z, J)."""
+    """All threads: labels, events, news_x, trees + null trees, hand-crafted features (S, Z, J)."""
     rng = np.random.default_rng(null_seed)
     T = {'y4': np.array([LABEL2IDX[th['label']] for th in threads], dtype=np.int64),
          'event': np.array([th['event'] for th in threads]),
@@ -207,7 +206,7 @@ def build(threads, null_seed=0):
          'trees': {v: [] for v in VARIANTS}, 'feat': {v: [] for v in ('emp', 'ts', 'dp')}}
     agg = collections.Counter()
     n_nodes, max_depth = [], []
-    np.seterr(invalid='ignore')  # ebeveynden once zamanli reply -> negatif gecikmenin log1p'si NaN (HGB eksik sayar)
+    np.seterr(invalid='ignore')  # reply timed before its parent -> log1p of a negative delay is NaN (HGB treats it as missing)
     for th in threads:
         parent, t, ux, st = tree_of(th)
         agg.update(st)
@@ -232,8 +231,8 @@ def build(threads, null_seed=0):
     T['subsets'] = {s: np.where((T['n_nodes'] >= a) & (T['max_depth'] >= b))[0] for s, (a, b) in SUBSETS.items()}
     T['stats'] = agg
     (S_e, Z, J_e), (S_t, Z_t, J_t), (S_d, Z_d, J_d) = T['feat']['emp'], T['feat']['ts'], T['feat']['dp']
-    assert np.allclose(S_e, S_t, equal_nan=True), 'TS-Null yapiyi degistirmemeli'
-    assert np.allclose(Z, Z_t, equal_nan=True) and np.allclose(Z, Z_d, equal_nan=True), 'Z korunmali'
+    assert np.allclose(S_e, S_t, equal_nan=True), 'TS-Null must not change the structure'
+    assert np.allclose(Z, Z_t, equal_nan=True) and np.allclose(Z, Z_d, equal_nan=True), 'Z must be preserved'
     NX = T['news_x'].astype(np.float64)
     T['X'] = {'news_x': NX, 'Emp S+Z+J': np.column_stack([S_e, Z, J_e]), 'statik S+Z': np.column_stack([S_e, Z]),
               'TS-Null': np.column_stack([S_e, Z, J_t]), 'DP-Null': np.column_stack([S_d, Z, J_d]),
@@ -245,24 +244,24 @@ def build(threads, null_seed=0):
 def describe(T, tree_lines=True):
     st, N = T['stats'], len(T['y4'])
     n_re = int(T['n_nodes'].sum()) - N
-    if tree_lines:  # PHEME agac kurulumu + null agac istatistikleri (E10 kendi satirini yaziyor)
-        print(f'{N} thread, {T["n_nodes"].sum()} dugum | yeniden baglanan {st["reattached"] / max(n_re, 1):.1%}, '
-              f'kaynaga baglanan (structure.json disi) {st["orphans"] / max(n_re, 1):.1%}, dongu {st["cycle_to_root"]}, '
-              f'ebeveynden once zamanli {st["time_inversions"] / max(n_re, 1):.1%}')
+    if tree_lines:  # PHEME tree construction + null-tree statistics (E10 prints its own line)
+        print(f'{N} threads, {T["n_nodes"].sum()} nodes | reattached {st["reattached"] / max(n_re, 1):.1%}, '
+              f'attached to source (not in structure.json) {st["orphans"] / max(n_re, 1):.1%}, cycles {st["cycle_to_root"]}, '
+              f'timed before parent {st["time_inversions"] / max(n_re, 1):.1%}')
         nr = sum(int((tr[0][1:] != 0).sum()) for tr in T['trees']['emp'])
         ch = sum(int((tr[0][1:] != T['trees']['dp'][k][0][1:]).sum()) for k, tr in enumerate(T['trees']['emp']))
         tc = sum(int((tr[1] != T['trees']['ts'][k][1]).sum()) for k, tr in enumerate(T['trees']['emp']))
-        print(f'kok-disi ebeveynli dugum {nr / max(n_re, 1):.1%} | DP-Null ebeveyn degisen {ch / max(n_re, 1):.1%} | '
-              f'TS-Null zamani degisen {tc / max(n_re, 1):.1%}')
+        print(f'nodes with a non-root parent {nr / max(n_re, 1):.1%} | DP-Null parent changed {ch / max(n_re, 1):.1%} | '
+              f'TS-Null time changed {tc / max(n_re, 1):.1%}')
     events = sorted(set(T['event']))
-    print(f'\n{"alt kume":10s}{"n":>6s}' + ''.join(f'{l[:9]:>10s}' for l in LABELS) + '   olay basina n')
+    print(f'\n{"subset":10s}{"n":>6s}' + ''.join(f'{l[:9]:>10s}' for l in LABELS) + '   n per event')
     for s, idx in T['subsets'].items():
         c = np.bincount(T['y4'][idx], minlength=4)
         per_ev = ' '.join(f'{ev[:7]}={int((T["event"][idx] == ev).sum())}' for ev in events)
         print(f'{s:10s}{len(idx):>6d}' + ''.join(f'{x:>10d}' for x in c) + f'   {per_ev}')
 
 
-# --- metrikler ---------------------------------------------------------------------------------------------
+# --- metrics -----------------------------------------------------------------------------------------------
 
 def f1m(y, pred, k):
     return f1_score(y, pred, labels=list(range(k)), average='macro', zero_division=0)
@@ -273,7 +272,7 @@ def auc_bin(y, s):
 
 
 def task_labels(T, task):
-    """-> (y, k, uygun indeksler)."""
+    """-> (y, k, eligible indices)."""
     y4 = T['y4']
     if task == 'rumour':
         return (y4 != 0).astype(np.int64), 2, np.arange(len(y4))
@@ -300,8 +299,8 @@ def hgb_splits(idx, y, events, seeds):
         tr = idx[events[idx] != ev]
         if len(te) < MIN_TEST or len(np.unique(y[tr])) < 2:
             continue
-        # HGB'de erken durdurma yok -> random_state sonucu degistirmiyor; LOEO split'i seed'den bagimsiz,
-        # 5 seed ayni sayiyi 5 kez verirdi (08 Ek 2'nin LOEO seed std'si de bu yuzden ~0)
+        # no early stopping in HGB -> random_state does not change the result; the LOEO split does not depend on the seed,
+        # 5 seeds would give the same number 5 times (which is also why the LOEO seed std of the PHEME probe is ~0)
         yield 'loeo', ev, 0, tr, te
 
 
@@ -322,14 +321,14 @@ def run_hgb(T, seeds, models=HGB_MODELS, tasks=HGB_TASKS):
                     pr[:, clf.classes_] = clf.predict_proba(T['X'][m][te])
                     rows.append({**base, 'model': m, 'f1': f1m(y[te], pr.argmax(1), k),
                                  'auc': auc_bin(y[te], pr[:, 1]) if k == 2 else float('nan')})
-            print(f'  HGB {task:8s} {sub:6s} n={len(idx):5d} tamam ({time.time() - t0:.0f} sn)', flush=True)
+            print(f'  HGB {task:8s} {sub:6s} n={len(idx):5d} done ({time.time() - t0:.0f} s)', flush=True)
     return rows
 
 
-# --- (B) GNN (08 Bolum 3-6) --------------------------------------------------------------------------------
+# --- (B) GNN --------------------------------------------------------------------------------------------
 
 def make_split(seed, y4):
-    # 08 Bolum 5 ile birebir (4 sinifa gore tabakali 70 / 15 / 15)
+    # identical to the original PHEME split (stratified by the 4 classes, 70 / 15 / 15)
     rng = np.random.default_rng(seed)
     tr, va, te = [], [], []
     for c in range(len(LABELS)):
@@ -343,7 +342,7 @@ def make_split(seed, y4):
 
 
 def make_loeo_split(event, seed, events, val_frac=0.15):
-    # 08 Bolum 5 ile birebir
+    # identical to the original PHEME split
     rng = np.random.default_rng(seed)
     te = np.where(events == event)[0]
     trva = np.where(events != event)[0]
@@ -406,7 +405,7 @@ def run_gnn(T, R, args, save):
             return self.lin(h)
 
     class ThreadGraphClassifier(torch.nn.Module):
-        """08'in ThreadGraphClassifier'i (GRL yok); gx_key: pool'a eklenen graf duzeyi girdi."""
+        """The PHEME ThreadGraphClassifier (no GRL); gx_key: graph-level input concatenated to the pooled vector."""
 
         def __init__(self, gx_key, gx_dim, hidden, out, num_layers=2, dropout=0.3):
             super().__init__()
@@ -432,7 +431,7 @@ def run_gnn(T, R, args, save):
         return lambda: ThreadGraphClassifier(*gx, 64, k).to(device)
 
     def train_eval(seed, y, k, tr, va, b, make):
-        # 08'in train_eval_once'i: agirlikli CE, Adam(0.002, wd 5e-4), full-batch, val macro-F1'e gore en iyi epoch
+        # the original train_eval_once: weighted CE, Adam(0.002, wd 5e-4), full batch, best epoch by val macro-F1
         torch.manual_seed(seed)
         model = make()
         counts = np.maximum(np.bincount(y[tr], minlength=k), 1)
@@ -457,11 +456,11 @@ def run_gnn(T, R, args, save):
             return torch.softmax(model(b), dim=1).cpu().numpy()
 
     specs = list(gnn_specs(T, range(args.seeds)))
-    print(f'GNN: device {device} | {len(specs)} split x {len(args.models)} model x {len(args.tasks)} gorev', flush=True)
+    print(f'GNN: device {device} | {len(specs)} splits x {len(args.models)} models x {len(args.tasks)} tasks', flush=True)
     y4 = T['y4']
     for task in args.tasks:
         y, k, _ = task_labels(T, task)
-        for model in args.models:  # model dongusu disarida: yarida kalan kosuda oncelikli modeller tamam
+        for model in args.models:  # model loop outermost: an interrupted run has the priority models done
             variant = 'emp' if model == "b'" else model.split('_', 1)[1]
             for P, grp, seed, (tr, va, te) in specs:
                 key = ('gnn', task, P, grp, seed, model)
@@ -482,10 +481,10 @@ def run_gnn(T, R, args, save):
                 R['done'].add(key)
                 save()
                 print(f'  [{task:7s} {model:11s} {P}/{grp:17s} s{seed}] ' + ' | '.join(msg)
-                      + f' ({time.time() - t1:.0f} sn) | toplam {(time.time() - t0) / 60:.0f} dk', flush=True)
+                      + f' ({time.time() - t1:.0f} s) | total {(time.time() - t0) / 60:.0f} min', flush=True)
 
 
-# --- rapor -------------------------------------------------------------------------------------------------
+# --- report ------------------------------------------------------------------------------------------------
 
 HGB_PAIRS = [('Emp S+Z+J', 'TS-Null'), ('Emp S+Z+J', 'DP-Null'), ('Emp S+Z+J', 'statik S+Z'),
              ('news_x+SZJ', 'news_x'), ('news_x+SZJ', 'news_x+DP-Null'), ('Emp S+Z+J', 'stratified'),
@@ -506,9 +505,9 @@ def report(R, B=10000):
         for r in rows:
             if sel(r) and r[key] == r[key]:
                 acc[r['seed']].append(r[key])
-        return {s: S.fmean(v) for s, v in acc.items()}  # LOEO: olay ortalamasi
+        return {s: S.fmean(v) for s, v in acc.items()}  # LOEO: mean over events
 
-    for stage, pairs in (('hgb', HGB_PAIRS), ('gnn', R.get('gnn_pairs', GNN_PAIRS))):  # E12: BiGCN cifleri
+    for stage, pairs in (('hgb', HGB_PAIRS), ('gnn', R.get('gnn_pairs', GNN_PAIRS))):  # E12: Bi-GCN pairs
         tasks = [t for t in (HGB_TASKS if stage == 'hgb' else GNN_TASKS) if any(r['stage'] == stage and r['task'] == t for r in rows)]
         order = ['stratified'] + R.get('hgb_models', HGB_MODELS) if stage == 'hgb' else list(R.get('gnn_models', GNN_MODELS))
         order += sorted({r['model'] for r in rows if r['stage'] == stage} - set(order))
@@ -520,8 +519,8 @@ def report(R, B=10000):
             if stage == 'gnn' and 'gnn_keys' in R:
                 keys = R['gnn_keys'][task]
             for key, title in keys:
-                print(f'\n## {stage.upper()} {task} - {title} (seed ort.; LOEO = olay ortalamasi)')
-                subs = list(dict.fromkeys(r['subset'] for r in rows if r['stage'] == stage))  # E11: ek alt kumeler
+                print(f'\n## {stage.upper()} {task} - {title} (mean over seeds; LOEO = mean over events)')
+                subs = list(dict.fromkeys(r['subset'] for r in rows if r['stage'] == stage))  # E11: extra subsets
                 cols = [(sub, P) for sub in subs for P in ('random', 'loeo')]
                 print(f'{"":16s}' + ''.join(f'{sub[:5] + "/" + P[:4]:>12s}' for sub, P in cols))
                 for m in models:
@@ -531,7 +530,7 @@ def report(R, B=10000):
                                           and r['P'] == P and r['model'] == m, key).values())
                         cells.append(f'{S.fmean(v):>12.3f}' if v else f'{"-":>12s}')
                     print(f'{m:16s}' + ''.join(cells))
-                print(f'  paired farklar (ayni seed; * = |ort| > 2 x seed std)')
+                print(f'  paired differences (same seed; * = |mean| > 2 x seed std)')
                 for a, b in pairs:
                     line = f'  {a + " - " + b:30s}'[:32]
                     for sub, P in cols:
@@ -549,30 +548,30 @@ def report(R, B=10000):
                     data, units = cb.from_rows(rows, lambda r: r['stage'] == stage and r['task'] == task
                                                and r['subset'] == sub and r['P'] == 'loeo', 'grp', 'model', key)
                     if units:
-                        refs = R.get('ga_refs', [pairs[0][0], 'stratified' if stage == 'hgb' else "b'"])  # E13: birden cok ref
+                        refs = R.get('ga_refs', [pairs[0][0], 'stratified' if stage == 'hgb' else "b'"])  # E13: several references
                         cb.table(data, units, models, refs,
-                                 f'{stage.upper()} {task} {sub} LOEO {key} - olay GA', B=B)
+                                 f'{stage.upper()} {task} {sub} LOEO {key} - event CI', B=B)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('threads_pkl', nargs='?', help="08 Bolum 1'in onbellegi (parsed_threads.pkl)")
+    ap.add_argument('threads_pkl', nargs='?', help="parser cache (parsed_threads.pkl, see src.data.pheme_parse)")
     ap.add_argument('--out', default='results/14_pheme_deep.pkl')
     ap.add_argument('--report', metavar='PKL')
     ap.add_argument('--stages', nargs='+', default=['hgb', 'gnn'], choices=['hgb', 'gnn'])
     ap.add_argument('--seeds', type=int, default=5)
     ap.add_argument('--epochs', type=int, default=200)
     ap.add_argument('--models', nargs='+', default=GNN_MODELS, choices=GNN_MODELS)
-    ap.add_argument('--tasks', nargs='+', default=GNN_TASKS, choices=GNN_TASKS, help='GNN gorevleri')
+    ap.add_argument('--tasks', nargs='+', default=GNN_TASKS, choices=GNN_TASKS, help='GNN tasks')
     ap.add_argument('--null-seed', type=int, default=0)
-    ap.add_argument('--smoke', type=int, default=0, help='hizli deneme: rastgele N thread')
+    ap.add_argument('--smoke', type=int, default=0, help='quick test: N random threads')
     ap.add_argument('--B', type=int, default=10000)
     args = ap.parse_args()
     if args.report:
         with open(args.report, 'rb') as f:
             report(pickle.load(f), args.B)
         return
-    assert args.threads_pkl, 'parsed_threads.pkl yolu gerekli'
+    assert args.threads_pkl, 'parsed_threads.pkl path required'
     t0 = time.time()
     with open(args.threads_pkl, 'rb') as f:
         threads, _ = pickle.load(f)
@@ -585,14 +584,14 @@ def main():
     with contextlib.redirect_stdout(buf):
         describe(T)
     print(buf.getvalue())
-    print(f'agaclar + null agaclar + ozellikler hazir ({time.time() - t0:.0f} sn)', flush=True)
+    print(f'trees + null trees + features ready ({time.time() - t0:.0f} s)', flush=True)
 
     config = {'epochs': args.epochs, 'null_seed': args.null_seed, 'smoke': args.smoke, 'n': len(threads)}
     if os.path.exists(args.out):
         with open(args.out, 'rb') as f:
             R = pickle.load(f)
-        assert R['config'] == config, f"{args.out} farkli ayarla kaydedilmis: {R['config']} != {config}"
-        print(f"onceki sonuclar: {len(R['done'])} kosu")
+        assert R['config'] == config, f"{args.out} was saved with different settings: {R['config']} != {config}"
+        print(f"previous results: {len(R['done'])} runs")
     else:
         R = {'config': config, 'rows': [], 'done': set()}
     R['describe'] = buf.getvalue()
@@ -610,7 +609,7 @@ def main():
     if 'gnn' in args.stages:
         run_gnn(T, R, args, save)
     save()
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.out}')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.out}')
     report(R, args.B)
 
 

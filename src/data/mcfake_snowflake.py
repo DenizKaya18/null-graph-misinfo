@@ -1,18 +1,18 @@
-"""MC-Fake: tweet zamanlarini Snowflake ID'lerden cozme ve dogrulama.
+"""MC-Fake: decoding and validating tweet times from Snowflake IDs.
 
-MC-Fake CSV'sinde tweet zamani yok, ama Twitter ID'leri (Kasim 2010 sonrasi)
-Snowflake formatinda: ust bitler Twitter epoch'undan beri gecen milisaniye.
+The MC-Fake CSV has no tweet times, but Twitter IDs (after November 2010) use the Snowflake format: the upper bits
+are milliseconds since the Twitter epoch.
 
-    zaman_ms = (tweet_id >> 22) + 1288834974657
+    time_ms = (tweet_id >> 22) + 1288834974657
 
-Kullanim:
+Usage:
     python -m src.data.mcfake_snowflake /path/to/MC_Fake_dataset.csv
 
-Rapor (bkz. notes/dataset_mcfake.md, 2026-10-08):
-  - retweet/reply kenarlarinda "cocuk tweet kaynaktan once mi" tutarlilik testi
-  - kaynak (data_name) bazinda ilk-tweet tarihi, omur, post sayisi
-  - yayilim hizi (ilk k saatteki post orani)
-  - zaman -> kaynak/etiket sizinti kontrolu (topic-ici tek-ozellik AUC)
+Report:
+  - consistency test on retweet / reply edges: "is the child tweet earlier than its parent?"
+  - per source (data_name): first-tweet date, lifetime, number of posts
+  - spreading speed (share of posts within the first k hours)
+  - time -> source / label leakage check (single-feature AUC within topic)
 """
 
 import argparse
@@ -23,10 +23,10 @@ import datetime as dt
 import random
 
 TWITTER_EPOCH_MS = 1288834974657
-# Kasim 2010 oncesi ID'ler sira numarasi, zaman tasimiyor
+# IDs before November 2010 are sequence numbers and carry no time
 MIN_SNOWFLAKE_ID = 27_000_000_000
 
-# data_name -> PSIN'in 5 topic'i (bizim cikarimimiz, README'de yok)
+# data_name -> the 5 PSIN topics (our inference; not in the dataset README)
 TOPIC = {
     "politifact": "Politics", "RealPolitics": "Politics",
     "gossipcop": "Entertainment",
@@ -37,7 +37,7 @@ TOPIC = {
 
 
 def snowflake_to_ms(tweet_id):
-    """Snowflake ID -> unix zamani (ms). Snowflake oncesi ID'ler icin None."""
+    """Snowflake ID -> unix time (ms). None for pre-Snowflake IDs."""
     if tweet_id < MIN_SNOWFLAKE_ID:
         return None
     return (tweet_id >> 22) + TWITTER_EPOCH_MS
@@ -48,7 +48,7 @@ def _ids(field):
 
 
 def load(csv_path):
-    """CSV'yi tek geciste okuyup haber bazinda zaman ozetleri + kenar tutarliligini dondurur."""
+    """Read the CSV in one pass; return per-article time summaries + edge consistency counts."""
     csv.field_size_limit(2**31 - 1)
     rows = []
     rel = collections.Counter()
@@ -64,7 +64,7 @@ def load(csv_path):
                     n_pre += 1
                 else:
                     times[i] = t / 1000.0
-            # kenar formati: {tweetA}-{tweetB}-{userA}-{userB}, A, B'yi retweet/reply ediyor
+            # edge format: {tweetA}-{tweetB}-{userA}-{userB}; A retweets / replies to B
             for col in ("retweet_relations", "reply_relations"):
                 for e in (r[col] or "").split(","):
                     p = e.strip().split("-")
@@ -101,12 +101,12 @@ def _auc(pos, neg):
 
 
 def report(rows, rel, n_ids, n_pre):
-    print(f"haber: {len(rows)}  ID: {n_ids}  Snowflake oncesi ID: {n_pre}")
-    print(f"zamani cozulemeyen haber: {sum(1 for r in rows if r['first'] is None)}")
-    print(f"kenar tutarliligi: cocuk sonra={rel['child_later']}  ayni ms={rel['equal']}  "
-          f"cocuk once (ihlal)={rel['child_earlier']}")
+    print(f"articles: {len(rows)}  IDs: {n_ids}  pre-Snowflake IDs: {n_pre}")
+    print(f"articles without a decodable time: {sum(1 for r in rows if r['first'] is None)}")
+    print(f"edge consistency: child later={rel['child_later']}  same ms={rel['equal']}  "
+          f"child earlier (violation)={rel['child_earlier']}")
 
-    print("\nkaynak | n | ilk tweet p5 / p50 / p95 | medyan omur (saat) | medyan post")
+    print("\nsource | n | first tweet p5 / p50 / p95 | median lifetime (hours) | median posts")
     for s in sorted({r["src"] for r in rows}):
         g = [r for r in rows if r["src"] == s and r["first"]]
         first = [r["first"] for r in g]
@@ -114,13 +114,13 @@ def report(rows, rel, n_ids, n_pre):
         print(f"{s:24s} {len(g):6d} | {_day(_q(first, .05))} {_day(_q(first, .5))} {_day(_q(first, .95))}"
               f" | {_q(life, .5):.1f} | {_q([r['n_posts'] for r in g], .5)}")
 
-    print("\nyayilim hizi: ilk k saatteki post orani (haber bazinda medyan)")
+    print("\nspreading speed: share of posts within the first k hours (median over articles)")
     multi = [r for r in rows if len(r["times"]) > 1]
     for k in (1, 2, 4, 6, 24, 72, 240):
         fr = [sum(1 for t in r["times"] if t - r["first"] <= k * 3600) / len(r["times"]) for r in multi]
-        print(f"  {k:4d} saat: {_q(fr, .5):.3f}")
+        print(f"  {k:4d} hours: {_q(fr, .5):.3f}")
 
-    # sizinti: sadece paylasim ayi ile kaynak tahmini (rastgele 80/20, ay bazinda cogunluk)
+    # leakage: predict the source from the posting month alone (random 80/20, majority per month)
     month = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m")
     xs = [(month(r["first"]), r["src"]) for r in rows if r["first"]]
     random.Random(0).shuffle(xs)
@@ -129,13 +129,13 @@ def report(rows, rel, n_ids, n_pre):
     for m, s in xs[:cut]:
         by_month[m][s] += 1
     hits = sum(1 for m, s in xs[cut:] if by_month[m] and by_month[m].most_common(1)[0][0] == s)
-    print(f"\nsizinti: sadece paylasim ayi ile kaynak (11 sinif) dogrulugu: {hits / (len(xs) - cut):.3f}")
+    print(f"\nleakage: accuracy of predicting the source (11 classes) from the posting month alone: {hits / (len(xs) - cut):.3f}")
 
-    print("\ntopic-ici tek-ozellik AUC (label=1 fake; 0.5 = sinyal yok)")
+    print("\nsingle-feature AUC within topic (label=1 fake; 0.5 = no signal)")
     feats = {
-        "omur": lambda r: r["last"] - r["first"],
-        "ilk_tweet_zamani": lambda r: r["first"],
-        "post_sayisi": lambda r: r["n_posts"],
+        "lifetime": lambda r: r["last"] - r["first"],
+        "first_tweet_time": lambda r: r["first"],
+        "n_posts": lambda r: r["n_posts"],
     }
     for tp in ("Politics", "Entertainment", "Health", "Covid", "Syria"):
         g = [r for r in rows if r["first"] and TOPIC.get(r["src"]) == tp]
@@ -147,7 +147,7 @@ def report(rows, rel, n_ids, n_pre):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("csv_path", help="MC_Fake_dataset.csv yolu")
+    ap.add_argument("csv_path", help="path to MC_Fake_dataset.csv")
     args = ap.parse_args()
     report(*load(args.csv_path))
 

@@ -1,32 +1,32 @@
-"""E7: MC-Fake'te TS-Null / DP-Null kontrollu yapi-zaman siniflandirmasi (notes/52 MSTD sablonu;
-notes/path_a_sizinti_eksenleri.md -> E7, eksen F / Path C).
+"""E7: structure-time classification on MC-Fake controlled with TS-Null / DP-Null (after the MSTD null models).
 
-Soru (Path C, "graf ne zaman yardim ediyor"): yayilim agacinin etiket sinyali yapidan mi, zamandan mi,
-yoksa ikisinin birlikteliginden (hangi dugum ne zaman, agacin neresinde) mi geliyor - dagilim icinde
-ve gorulmemis konu / konu+kaynakta? MSTD null modelleri sadece motif sayisinin sapmasina bakiyor; burada
-null agaclardan ozellik cikarip AYNI siniflandiriciyla olcuyoruz.
+Question ("when does the graph help"): does the label signal of the propagation tree come from structure, from time,
+or from their combination (which node was posted when, and where in the tree) - in distribution and on unseen
+topics / topic+source? MSTD's null models only look at deviations in motif counts; here we extract features from
+the null trees and measure them with the SAME classifier.
 
-Agac: graphs.pkl'deki kesilmis graf (ilk 500 post, dugum 0 = sanal kok, dugumler zamana gore sirali,
-ebeveyn her zaman cocuktan once). Kok kenarlari = haberin orijinal tweet'leri.
+Tree: the truncated graph in graphs.pkl (first 500 posts, node 0 = virtual root, nodes sorted by time, the parent
+always before the child). Root edges = the article's original tweets.
 
-Ozellik gruplari:
-  S (yapi)    tree_stats olculeri (E1 graf_meta) + log maks. cikis derecesi
-  Z (zaman)   post zamanlarinin cok-kumesi: log omur, ilk 10 dk / 1 sa / 24 sa orani, log medyan / ort. ardisik aralik
-  J (ortak)   kok-disi kenarlarda ebeveyn->cocuk gecikmesi: log medyan, <= 1 dk / 10 dk / 1 sa / 1 gun orani;
-              derinlik-zaman Spearman korelasyonu; Δw = 1 sa ile zamanli motifler (zincir: iki ardisik kenar,
-              catal: ayni ebeveynin iki cocugu, hepsi <= Δw), dugum basina
+Feature groups:
+  S (structure)  tree_stats measures (E1 graph metadata) + log max. out-degree
+  Z (time)       multiset of post times: log lifetime, share within the first 10 min / 1 h / 24 h, log median / mean gap
+  J (joint)      parent->child delay on non-root edges: log median, share <= 1 min / 10 min / 1 h / 1 day;
+                 depth-time Spearman correlation; timed motifs with dw = 1 h (chain: two consecutive edges,
+                 fork: two children of the same parent, all <= dw), per node
 
-Null modeller (haber basina, seed'li):
-  TS-Null  topoloji sabit; zamanlar agacin rastgele bir topolojik sirasina (ebeveyn cocuktan once) siralanip
-           atanir -> Z birebir korunur, S birebir korunur, sadece J bozulur
-  DP-Null  zamanlar (dugum sirasi) sabit; her dugumun cikis derecesi korunarak ebeveynler yeniden secilir
-           (sirayla, onceki dugumlerden kalan kapasiteye orantili) -> Z ve derece korunur, S'nin derinlik
-           kismi ve J bozulur
+Null models (per article, seeded):
+  TS-Null  topology fixed; the times are sorted and assigned along a random topological order of the tree (parent
+           before child) -> Z and S are preserved exactly, only J is destroyed
+  DP-Null  times (node order) fixed; parents are redrawn while every node keeps its out-degree (in order, proportional
+           to the remaining capacity of earlier nodes) -> Z and degrees are preserved, the depth part of S and J are
+           destroyed
 
-Konfigurasyonlar (HGB, class_weight='balanced', E1 ile ayni prob): Emp S+Z+J, statik S+Z (Δw = ∞ karsiligi),
-TS-Null S+Z+J_ts, DP-Null S_dp+Z+J_dp, ve tek gruplar S / Z / J. Split'ler 09'un P1-P4'u.
+Configurations (HGB, class_weight='balanced', the same probe as E1): Emp S+Z+J, statik (static) S+Z (the dw = inf
+counterpart), TS-Null S+Z+J_ts, DP-Null S_dp+Z+J_dp, and the single groups S / Z / J. Splits: P1-P4 of the MC-Fake
+experiments.
 
-Kullanim:
+Usage:
     python -m src.data.mcfake_null_models data/processed/mcfake/graphs.pkl [--seeds 5]
 """
 
@@ -53,7 +53,7 @@ def rank(a):
 
 
 def features(n, parent, t):
-    """parent[v] (v = 1..n-1), t[v] (sn, kokun t'si kullanilmiyor) -> (S, Z, J)."""
+    """parent[v] (v = 1..n-1), t[v] (seconds; the root's t is not used) -> (S, Z, J)."""
     edges = [(int(parent[v]), v) for v in range(1, n)]
     st, children, _ = tree_stats(n, edges)
     s = [st[m] for m in GRAPH_METRICS] + [np.log1p(max((len(c) for c in children.values()), default=0))]
@@ -70,7 +70,7 @@ def features(n, parent, t):
         return s, z, [nan] * len(J_NAMES)
     d = np.array([t[v] - t[parent[v]] for v in nr])
     depth = np.zeros(n)
-    for v in range(1, n):  # ebeveyn her zaman once -> tek gecis
+    for v in range(1, n):  # the parent always comes first -> a single pass
         depth[v] = depth[parent[v]] + 1
     ok = {v: (t[v] - t[parent[v]] <= DW) for v in nr}
     chain = sum(1 for v in nr if ok[v] and parent[v] in ok and ok[parent[v]])
@@ -86,7 +86,7 @@ def features(n, parent, t):
 
 
 def ts_null(n, parent, t, rng):
-    """Topoloji sabit, zaman cok-kumesi rastgele bir topolojik siraya atanir."""
+    """Topology fixed; the time multiset is assigned along a random topological order."""
     children = collections.defaultdict(list)
     for v in range(1, n):
         children[parent[v]].append(v)
@@ -103,12 +103,12 @@ def ts_null(n, parent, t, rng):
 
 
 def dp_null(n, parent, t, rng):
-    """Zaman (dugum sirasi) sabit, cikis derecesi korunur; ebeveyn her zaman daha once.
-    Kalan cocuk kapasitesi kadar "slot"; her dugum onceki slotlardan birini esit olasilikla alir."""
+    """Time (node order) fixed, out-degrees preserved; the parent always comes earlier.
+    One "slot" per remaining child capacity; every node takes one of the earlier slots with equal probability."""
     cap = np.bincount(parent[1:], minlength=n)
     p2 = np.zeros(n, dtype=np.int64)
     slots = [0] * int(cap[0])
-    for v in range(1, n):  # sum_{u<v} cap >= v oldugu icin (orijinal agac) slot hep bos degil
+    for v in range(1, n):  # since sum_{u<v} cap >= v (original tree), the slot list is never empty
         i = int(rng.random() * len(slots))
         p2[v] = slots[i]
         slots[i] = slots[-1]
@@ -134,14 +134,14 @@ def build(D, seed):
         out["emp"].append(features(n, parent, t))
         out["ts"].append(features(n, *ts_null(n, parent, t, rng)))
         out["dp"].append(features(n, *dp_null(n, parent, t, rng)))
-    assert n_bad == 0, f"{n_bad} agacta ebeveyn cocuktan sonra"
+    assert n_bad == 0, f"{n_bad} trees with a parent after its child"
     return {k: tuple(np.array([r[i] for r in v], dtype=np.float64) for i in range(3)) for k, v in out.items()}
 
 
 def configs(F):
     (S_e, Z, J_e), (S_t, _, J_t), (S_d, _, J_d) = F["emp"], F["ts"], F["dp"]
-    assert np.allclose(S_e, S_t, equal_nan=True), "TS-Null yapiyi degistirmemeli"
-    assert np.allclose(Z, F["ts"][1], equal_nan=True) and np.allclose(Z, F["dp"][1], equal_nan=True), "Z korunmali"
+    assert np.allclose(S_e, S_t, equal_nan=True), "TS-Null must not change the structure"
+    assert np.allclose(Z, F["ts"][1], equal_nan=True) and np.allclose(Z, F["dp"][1], equal_nan=True), "Z must be preserved"
     return {"Emp S+Z+J": np.column_stack([S_e, Z, J_e]), "statik S+Z": np.column_stack([S_e, Z]),
             "TS-Null": np.column_stack([S_e, Z, J_t]), "DP-Null": np.column_stack([S_d, Z, J_d]),
             "S": S_e, "Z": Z, "J": J_e, "J_ts": J_t, "J_dp": J_d}
@@ -150,16 +150,16 @@ def configs(F):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("graphs_pkl")
-    ap.add_argument("--seeds", type=int, default=5, help="HGB seed + split seed (null agaclar --null-seed ile bir kez)")
+    ap.add_argument("--seeds", type=int, default=5, help="HGB seed + split seed (null trees are drawn once, with --null-seed)")
     ap.add_argument("--null-seed", type=int, default=0)
-    ap.add_argument("--out", help="satirlari pickle'a yaz (null seed karsilastirmasi: src.utils.null_seed_compare)")
+    ap.add_argument("--out", help="write the rows to a pickle (null-seed comparison: src.utils.null_seed_compare)")
     args = ap.parse_args()
     t0 = time.time()
     D = Splits(args.graphs_pkl)
     F = build(D, seed=args.null_seed)
     X = configs(F)
-    print(f"ozellikler + null agaclar hazir ({time.time() - t0:.0f} sn)")
-    print("NaN orani J (kok-disi kenari olmayan haber): " + f"{np.isnan(F['emp'][2][:, 0]).mean():.1%}")
+    print(f"features + null trees ready ({time.time() - t0:.0f} s)")
+    print("NaN share of J (articles without non-root edges): " + f"{np.isnan(F['emp'][2][:, 0]).mean():.1%}")
 
     rows = []
     for spec in D.specs():
@@ -170,7 +170,7 @@ def main():
             for name, M in X.items():
                 (f1, auc), _ = probe(M, D.y, tr, te, seed)
                 rows.append({"P": spec["P"], "split": spec["name"], "seed": seed, "model": name, "f1": f1, "auc": auc})
-        print(f"  {spec['P']}/{spec['name']:16s} tamam ({time.time() - t0:.0f} sn)")
+        print(f"  {spec['P']}/{spec['name']:16s} done ({time.time() - t0:.0f} s)")
 
     def agg(P, m, key):
         per_seed = collections.defaultdict(list)
@@ -181,11 +181,11 @@ def main():
         return S.fmean(v), (S.stdev(v) if len(v) > 1 else 0.0), v
 
     for key, title in (("auc", "AUC"), ("f1", "macro-F1")):
-        print(f"\n## {title} (seed ortalamasi; LOTO = 5 fold ortalamasi)")
+        print(f"\n## {title} (mean over seeds; LOTO = mean over 5 folds)")
         print(f"{'':6s}" + "".join(f"{m:>12s}" for m in X))
         for P in ("P1", "P2", "P3", "P4"):
             print(f"{P:6s}" + "".join(f"{agg(P, m, key)[0]:>12.3f}" for m in X))
-    print("\n## AUC farklari (paired seed; * = |ort| > 2 x seed std)")
+    print("\n## AUC differences (paired seeds; * = |mean| > 2 x seed std)")
     pairs = [("Emp S+Z+J", "statik S+Z"), ("Emp S+Z+J", "TS-Null"), ("Emp S+Z+J", "DP-Null"), ("J", "J_ts"), ("J", "J_dp")]
     print(f"{'':6s}" + "".join(f"{a + ' - ' + b:>26s}" for a, b in pairs))
     for P in ("P1", "P2", "P3", "P4"):
@@ -199,7 +199,7 @@ def main():
         import pickle
         with open(args.out, "wb") as f:
             pickle.dump({"config": {"null_seed": args.null_seed, "seeds": args.seeds}, "rows": rows}, f)
-    print(f"\nsure: {time.time() - t0:.0f} sn")
+    print(f"\ntime: {time.time() - t0:.0f} s")
 
 
 if __name__ == "__main__":

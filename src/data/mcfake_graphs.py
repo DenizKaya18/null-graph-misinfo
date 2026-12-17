@@ -1,34 +1,34 @@
-"""MC-Fake: haber basina yayilim grafi + news_x onbellegi (plan 09, Asama 1 ve 2).
+"""MC-Fake: per-article propagation graph + news_x cache.
 
-CSV (589 MB) Colab'a tasinmiyor; bu script yerelde calisip uc kucuk pickle yaziyor,
-onlar Drive'a yukleniyor. Sadece stdlib (yerel venv'de numpy/torch yok); diziler
-`array.array`, notebook'ta `np.frombuffer(arr, dtype=...)` ile sifir-kopya aciliyor.
+The CSV (589 MB) is not moved to Colab; this script runs locally and writes three small pickles that are uploaded to
+Drive. Standard library only (no numpy/torch needed); arrays are `array.array` and are opened zero-copy in the
+notebooks with `np.frombuffer(arr, dtype=...)`.
 
-Kullanim:
-    python -m src.data.mcfake_graphs <MC_Fake_dataset.csv> <cikti_klasoru> [--max-posts 500]
-    python -m src.data.mcfake_graphs <cikti_klasoru> --check [news_id ...]
+Usage:
+    python -m src.data.mcfake_graphs <MC_Fake_dataset.csv> <out_dir> [--max-posts 500]
+    python -m src.data.mcfake_graphs <out_dir> --check [news_id ...]
 
-Graf (notes/plan_09_mcfake.md -> "Onerilen tasarim"):
-  - Dugum 0 = sanal haber koku (tip 3). Diger dugumler haberin postlari, Snowflake
-    zamanina gore sirali, ilk `max_posts` tanesi (karar 2).
-  - Kenar ebeveyn -> cocuk (`A-B-uA-uB`: A, B'yi retweet/reply ediyor, B ebeveyn).
-    Ebeveyni postlarda olmayan, zamani cozulemeyen ya da kesilen post en yakin
-    mevcut ataya, o da yoksa koke baglanir (08'deki silinmis-tweet kuralinin karsiligi).
-  - Dugum ozellikleri ham olarak yaziliyor (one-hot/log notebook'ta):
-    tip, ilk posttan gecen sure (sn), kesilmis graftaki derinlik, kullanici ID (0 = bilinmiyor).
-  - Mutlak zaman hicbir yerde yok; publish_date/url/source/data_name/news_id girdi degil.
+Graph:
+  - Node 0 = virtual article root (type 3). The other nodes are the article's posts, sorted by Snowflake time,
+    the first `max_posts` of them.
+  - Edge parent -> child (`A-B-uA-uB`: A retweets / replies to B, B is the parent).
+    A post whose parent is not among the posts, has no resolvable time or was truncated is attached to its nearest
+    existing ancestor, otherwise to the root (the counterpart of the deleted-tweet rule of the PHEME parser).
+  - Node features are written raw (one-hot / log in the notebooks):
+    type, time since the first post (s), depth in the truncated graph, user ID (0 = unknown).
+  - Absolute time appears nowhere; publish_date/url/source/data_name/news_id are not inputs.
 
-news_x (10 boyut) haberin TUM zamani cozulebilen postlari uzerinden (graf ise ilk max_posts):
-  0-3 log1p tweet / retweet / reply / kullanici sayisi, 4 log1p maks. derinlik,
-  5 retweet payi (n_rt+1)/(n_rt+n_rp+2), 6 log1p omur (sn), 7 ilk 1 saatteki post orani,
-  8 log1p medyan ardisik post araligi (sn), 9 ilk 24 saatteki post orani.
+news_x (10 dimensions) over ALL posts of the article with a resolvable time (the graph uses the first max_posts):
+  0-3 log1p number of tweets / retweets / replies / users, 4 log1p max. depth,
+  5 retweet share (n_rt+1)/(n_rt+n_rp+2), 6 log1p lifetime (s), 7 share of posts in the first hour,
+  8 log1p median gap between consecutive posts (s), 9 share of posts in the first 24 hours.
 
-Ciktilar:
-  graphs.pkl       haber meta + news_x + duz (CSR) graf dizileri (`*_ptr` haber basina ofset)
-  user_events.pkl  her retweet/reply kenari icin (kullanici, haber, tur, gecikme) - Asama 2
-                   kullanici etkinlik ozellikleri (haber sayisi, rt/reply orani, medyan gecikme)
-                   Colab'da numpy ile buradan toplaniyor; esik (>=3 haber) notebook'ta secilir.
-  texts.pkl        news_id -> (title, text) - Asama 2 entity/LDA icin
+Outputs:
+  graphs.pkl       article metadata + news_x + flat (CSR) graph arrays (`*_ptr` = per-article offsets)
+  user_events.pkl  (user, article, kind, delay) for every retweet/reply edge - user activity features
+                   (number of articles, rt/reply share, median delay) are aggregated from it with numpy;
+                   the threshold (>= 3 articles) is chosen in the notebook.
+  texts.pkl        news_id -> (title, text)
 """
 
 import argparse
@@ -51,7 +51,7 @@ NEWS_X_NAMES = [
     "log_n_tweet", "log_n_retweet", "log_n_reply", "log_n_user", "log_max_depth",
     "retweet_share", "log_lifespan_s", "frac_1h", "log_median_gap_s", "frac_24h",
 ]
-# Hem fake hem real iceren kaynaklar = sizinti kontrollu MIXED alt kumesi (plan 09)
+# sources that contain both fake and real articles = the leakage-controlled MIXED subset
 MIXED_SOURCES = {"politifact", "gossipcop", "HealthRelease", "HealthStory", "FakeCovid", "FA-KES"}
 MAX_HOPS = 10_000
 
@@ -67,8 +67,8 @@ def _norm_title(t):
 
 
 def conflicting_titles(csv_path):
-    """Ayni (kucuk harf, bosluk normalize) basligi hem real hem fake etiketli olan basliklar
-    (dataset_mcfake.md: 6 baslik, 12 satir)."""
+    """Titles (lower-cased, whitespace-normalised) that occur with both a real and a fake label
+    (6 titles, 12 rows)."""
     labels = collections.defaultdict(set)
     for r in _rows(csv_path):
         t = _norm_title(r["title"])
@@ -78,7 +78,7 @@ def conflicting_titles(csv_path):
 
 
 def _relations(r):
-    """(cocuk, ebeveyn, cocuk_kullanici, ebeveyn_kullanici, tur) - tur 1 retweet, 2 reply."""
+    """(child, parent, child_user, parent_user, kind) - kind 1 retweet, 2 reply."""
     for col, kind in (("retweet_relations", 1), ("reply_relations", 2)):
         for e in (r[col] or "").split(","):
             p = e.strip().split("-")
@@ -87,7 +87,7 @@ def _relations(r):
 
 
 def _depths(n, edges):
-    """Kok 0'dan BFS derinligi; edges = [(ebeveyn, cocuk)] yerel indeks."""
+    """BFS depth from root 0; edges = [(parent, child)] local indices."""
     children = [[] for _ in range(n)]
     for p, c in edges:
         children[p].append(c)
@@ -104,9 +104,9 @@ def _depths(n, edges):
 
 
 def build_news(r, max_posts):
-    """Tek CSV satiri -> (graf dict, news_x, kullanici olaylari, istatistik). Zaman yoksa None."""
+    """One CSV row -> (graph dict, news_x, user events, statistics). None if there is no time."""
     st = collections.Counter()
-    # post tipi: ayni ID birden fazla listede gecerse ilk gecis (tweet > retweet > reply) kazanir
+    # post type: if the same ID occurs in several lists, the first occurrence (tweet > retweet > reply) wins
     ptype = {}
     for kind, col in enumerate(("tweet_ids", "retweet_ids", "reply_ids")):
         for i in _ids(r[col]):
@@ -149,7 +149,7 @@ def build_news(r, max_posts):
                 if p in parent:
                     reattached += 1
                 elif ptype[p] != 0:
-                    orphans += 1  # ebeveyni hic bilinmeyen retweet/reply
+                    orphans += 1  # retweet/reply whose parent is unknown
                 edges.append((0, idx[p]))
             else:
                 if anc != parent[p]:
@@ -158,7 +158,7 @@ def build_news(r, max_posts):
         depth = _depths(len(posts) + 1, edges)
         return idx, edges, depth, reattached, orphans
 
-    # news_x: tum zamani cozulebilen postlar
+    # news_x: all posts with a resolvable time
     _, _, depth_full, _, _ = graph(order)
     if min(depth_full) < 0:
         st["cycle_news"] += 1
@@ -176,7 +176,7 @@ def build_news(r, max_posts):
         sum(1 for t in rel_t if t <= 86400) / len(rel_t),
     ]
 
-    # graf: ilk max_posts post
+    # graph: the first max_posts posts
     kept = order[:max_posts] if max_posts else order
     idx, edges, depth, reattached, orphans = graph(kept)
     st["reattached"] += reattached
@@ -201,7 +201,7 @@ def build_news(r, max_posts):
 def build(csv_path, out_dir, max_posts):
     t_start = time.time()
     bad_titles = conflicting_titles(csv_path)
-    print(f"celiskili etiketli baslik: {len(bad_titles)}  ({time.time() - t_start:.0f} sn)")
+    print(f"titles with conflicting labels: {len(bad_titles)}  ({time.time() - t_start:.0f} s)")
 
     A = lambda code: array.array(code)
     meta = collections.defaultdict(list)
@@ -254,7 +254,7 @@ def build(csv_path, out_dir, max_posts):
             ev_delay.append(d)
         texts[nid] = (r["title"], r["text"])
         if (k + 1) % 5000 == 0:
-            print(f"  {k + 1} haber  ({time.time() - t_start:.0f} sn)")
+            print(f"  {k + 1} articles  ({time.time() - t_start:.0f} s)")
 
     n = len(meta["news_id"])
     os.makedirs(out_dir, exist_ok=True)
@@ -277,22 +277,22 @@ def build(csv_path, out_dir, max_posts):
     with open(os.path.join(out_dir, "texts.pkl"), "wb") as f:
         pickle.dump(texts, f, protocol=pickle.HIGHEST_PROTOCOL)
 
-    print(f"\nhaber: {n}  atilan: {len(dropped)} {dict(collections.Counter(dropped.values()))}")
-    print(f"post: {tot['posts_full']} (zamanli)  grafta: {tot['posts_kept']}  "
-          f"kesilen haber (> {max_posts} post): {tot['truncated_news']}")
-    print(f"tekrar ID: {tot['dup_id']}  tekrar kenar: {tot['dup_relation']}  Snowflake oncesi: {tot['pre_snowflake']}  "
-          f"farkli ebeveyn: {tot['multi_parent']}")
-    print(f"grafta ebeveynsiz retweet/reply (koke): {tot['orphans']}  "
-          f"en yakin ataya / koke yeniden baglanan: {tot['reattached']}  "
-          f"dongu: {tot['cycle_news']} haber / {tot['cycle_nodes']} dugum")
-    print(f"kullanicisi bilinen post (grafta): {tot['posts_with_user'] / max(tot['posts_kept'], 1):.1%}")
-    print(f"kullanici olayi: {len(ev_user)}  sure: {time.time() - t_start:.0f} sn")
+    print(f"\narticles: {n}  dropped: {len(dropped)} {dict(collections.Counter(dropped.values()))}")
+    print(f"posts: {tot['posts_full']} (with time)  in graphs: {tot['posts_kept']}  "
+          f"truncated articles (> {max_posts} posts): {tot['truncated_news']}")
+    print(f"duplicate IDs: {tot['dup_id']}  duplicate edges: {tot['dup_relation']}  pre-Snowflake: {tot['pre_snowflake']}  "
+          f"conflicting parents: {tot['multi_parent']}")
+    print(f"parentless retweets/replies in graphs (to root): {tot['orphans']}  "
+          f"reattached to nearest ancestor / root: {tot['reattached']}  "
+          f"cycles: {tot['cycle_news']} articles / {tot['cycle_nodes']} nodes")
+    print(f"posts with a known user (in graphs): {tot['posts_with_user'] / max(tot['posts_kept'], 1):.1%}")
+    print(f"user events: {len(ev_user)}  time: {time.time() - t_start:.0f} s")
     for name in ("graphs.pkl", "user_events.pkl", "texts.pkl"):
         print(f"  {name}: {os.path.getsize(os.path.join(out_dir, name)) / 2**20:.1f} MB")
 
 
 def check(out_dir, news_ids):
-    """Onbellek tutarlilik denetimi + secilen haberlerin graf dokumu."""
+    """Cache consistency check + graph dump of selected articles."""
     with open(os.path.join(out_dir, "graphs.pkl"), "rb") as f:
         G = pickle.load(f)
     n = G["num_news"]
@@ -303,7 +303,7 @@ def check(out_dir, news_ids):
         ea, eb = ep[k], ep[k + 1]
         nn = b - a
         if eb - ea != nn - 1:
-            errors["edge_count"] += 1  # her kok-disi dugumun tam bir ebeveyni olmali
+            errors["edge_count"] += 1  # every non-root node must have exactly one parent
         dst = sorted(G["edge_dst"][ea:eb])
         if dst != list(range(1, nn)):
             errors["not_tree"] += 1
@@ -316,14 +316,14 @@ def check(out_dir, news_ids):
             if G["post_depth"][a + c] != G["post_depth"][a + p] + 1:
                 errors["depth"] += 1
                 break
-    print(f"{n} haber, {len(G['post_id'])} dugum, {len(G['edge_src'])} kenar; hatalar: {dict(errors) or 'yok'}")
+    print(f"{n} articles, {len(G['post_id'])} nodes, {len(G['edge_src'])} edges; errors: {dict(errors) or 'none'}")
     lab = collections.Counter((G["topic"][k], G["label"][k]) for k in range(n))
-    print("topic: haber / fake%  (FULL)")
+    print("topic: articles / fake%  (FULL)")
     for tp in sorted({t for t, _ in lab}):
         tot = lab[(tp, 0)] + lab[(tp, 1)]
         print(f"  {tp:13s} {tot:6d} / {lab[(tp, 1)] / tot:.1%}")
     mixed = [k for k in range(n) if G["data_name"][k] in MIXED_SOURCES]
-    print(f"MIXED: {len(mixed)} haber, fake {sum(G['label'][k] for k in mixed) / len(mixed):.1%}")
+    print(f"MIXED: {len(mixed)} articles, fake {sum(G['label'][k] for k in mixed) / len(mixed):.1%}")
 
     pos = {nid: k for k, nid in enumerate(G["news_id"])}
     for nid in news_ids or G["news_id"][:3]:
@@ -331,11 +331,11 @@ def check(out_dir, news_ids):
         a, b = pp[k], pp[k + 1]
         ea, eb = ep[k], ep[k + 1]
         print(f"\n== {nid}  ({G['data_name'][k]}, label={G['label'][k]}, "
-              f"post tam={G['n_posts_full'][k]}, grafta={b - a - 1})")
+              f"posts full={G['n_posts_full'][k]}, in graph={b - a - 1})")
         print("  news_x:", ", ".join(f"{nm}={v:.3f}" for nm, v in zip(NEWS_X_NAMES, G["news_x"][10 * k:10 * k + 10])))
         types = collections.Counter(NODE_TYPES[t] for t in G["post_type"][a + 1:b])
         depths = collections.Counter(G["post_depth"][a + 1:b])
-        print(f"  tipler: {dict(types)}  derinlik: {dict(sorted(depths.items()))}")
+        print(f"  types: {dict(types)}  depth: {dict(sorted(depths.items()))}")
         children = collections.defaultdict(list)
         for p, c in zip(G["edge_src"][ea:eb], G["edge_dst"][ea:eb]):
             children[p].append(c)
@@ -354,8 +354,8 @@ def check(out_dir, news_ids):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="+", help="build: <csv> <out_dir>; --check: <out_dir> [news_id ...]")
-    ap.add_argument("--max-posts", type=int, default=500, help="haber basina grafa giren ilk N post (0 = sinirsiz)")
-    ap.add_argument("--check", action="store_true", help="onbellegi denetle ve ornek graflari dok")
+    ap.add_argument("--max-posts", type=int, default=500, help="first N posts per article that enter the graph (0 = unlimited)")
+    ap.add_argument("--check", action="store_true", help="check the cache and dump example graphs")
     args = ap.parse_intermixed_args()
     if args.check:
         check(args.paths[0], args.paths[1:])

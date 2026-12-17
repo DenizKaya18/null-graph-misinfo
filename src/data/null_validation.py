@@ -1,25 +1,25 @@
-"""Null graf dogrulamasi (danisman sorusu 1, 30 Kasim 2026): deneylerde kullanilan null agaclarin AYNISINI yeniden
-uretir (ayni build sirasi, ayni rng cagri sirasi, null seed 0 / 1 / 2) ve her veri seti icin olcer:
+"""Null-graph validation: regenerates EXACTLY the null trees used in the experiments (same build order, same order of
+rng calls, null seeds 0 / 1 / 2) and measures for every dataset:
 
-  1. Korunan ozellikler gercekten korunuyor mu (ihlal sayilari; hepsi 0 olmali)
-       DP-Null : dugum sayisi, her dugumun cikis derecesi (birebir, dugum basina), dugum zamanlari, ebeveyn < cocuk
-                 (zaman / dugum sirasinda once), tek kok ve donguszluk, kok derecesi
-       TS-Null : topoloji (ebeveyn dizisi) birebir, zaman cok-kumesi birebir, ebeveynin zamani <= cocugun zamani
-       perm    : topoloji birebir, kok vektoru sabit, kok-disi vektorlerin cok-kumesi birebir
-  2. Ne kadar degisiyor
-       DP-Null : ebeveyni degisen dugum orani (kenar degisim orani; her dugumun tek ebeveyni oldugu icin kenar
-                 Jaccard'i ile ayni bilgi), maks. / ort. derinlik gercek -> null
-       TS-Null : zamani degisen dugum orani
-       perm    : vektoru degisen kok-disi dugum orani
-  3. Etkin randomizasyon: null agac gercek agacla ETIKETLI IZOMORF mu (etiket = dugum zamani; Bi-GCN'de dugum
-     vektoru). Yildiz agacta DP-Null hicbir sey degistiremez; TS-Null ve perm yapraklarin zaman / vektorlerini
-     karistirir ama izomorf bir agac uretir -> bu agaclarda null = gercek. Oran boyut ve yildizlik kirilimlariyla.
+  1. Are the preserved properties really preserved (violation counts; all must be 0)
+       DP-Null : number of nodes, out-degree of every node (exactly, per node), node times, parent < child
+                 (earlier in time / node order), a single root and no cycles, root degree
+       TS-Null : topology (parent array) exactly, time multiset exactly, parent time <= child time
+       perm    : topology exactly, root vector fixed, multiset of non-root vectors exactly
+  2. How much changes
+       DP-Null : share of nodes whose parent changes (edge change rate; since every node has a single parent this
+                 carries the same information as edge Jaccard), max. / mean depth real -> null
+       TS-Null : share of nodes whose time changes
+       perm    : share of non-root nodes whose vector changes
+  3. Effective randomisation: is the null tree LABELLED-ISOMORPHIC to the real tree (label = node time; for Bi-GCN the
+     node vector)? On a star tree DP-Null cannot change anything; TS-Null and perm shuffle the times / vectors of the
+     leaves but produce an isomorphic tree -> on such trees null = real. Shares broken down by size and star shape.
 
-Veri setleri (yerel):  mcfake (E7 / E8, graphs.pkl), t15 / t16 (E10 ham agaclar), weibo (E11 ham agaclar),
-bigcn_t15 / bigcn_t16 / bigcn_weibo (E12 onbellekleri). PHEME (E9 / E13) Drive'daki parsed_threads.pkl ile (Colab):
+Datasets (local):  mcfake (E7 / E8, graphs.pkl), t15 / t16 (E10 raw trees), weibo (E11 raw trees),
+bigcn_t15 / bigcn_t16 / bigcn_weibo (E12 caches). PHEME (E9 / E13) with parsed_threads.pkl on Drive (Colab):
     python -m src.data.null_validation --pheme <Drive>/data/parsed_threads.pkl --only pheme
 
-Kullanim:
+Usage:
     python -m src.data.null_validation [--only mcfake t15 ...] [--null-seeds 0 1 2] [--out data/processed/null_validation.pkl]
 """
 
@@ -46,8 +46,8 @@ def depth_of(parent):
 
 
 def canon(parent, label, intern):
-    """Etiketli koklu agacin kanonik kimligi (AHU; ebeveyn < cocuk oldugu icin tek geriye gecis). Karsilastirilan
-    agaclar AYNI intern sozlugunu paylasmali (kimlikler sozluge gore)."""
+    """Canonical id of a labelled rooted tree (AHU; a single backward pass since parent < child). Trees that are
+    compared must share the SAME intern dictionary (ids are relative to the dictionary)."""
     n = len(parent)
     kids = [[] for _ in range(n)]
     for v in range(1, n):
@@ -60,12 +60,12 @@ def canon(parent, label, intern):
 
 
 class Acc:
-    """Bir veri seti x null x null seed icin sayaclar."""
+    """Counters for one dataset x null x null seed."""
 
     def __init__(self):
         self.c = collections.Counter()
-        self.depth = []  # (gercek maks, null maks, gercek ort, null ort)
-        self.by = collections.defaultdict(collections.Counter)  # kirilim -> sayac
+        self.depth = []  # (real max, null max, real mean, null mean)
+        self.by = collections.defaultdict(collections.Counter)  # breakdown -> counter
 
     def add_tree(self, keys, changed, units, iso):
         for k in keys:
@@ -89,13 +89,13 @@ def check_dp(A, n, parent, t, p2):
     c['dp_viol_order'] += int(not (p2[1:] < np.arange(1, n)).all()) if n > 1 else 0
     c['dp_viol_root'] += int(p2[0] != parent[0])
     if t is not None and n > 1:
-        # zamanlar dugumde sabit: null agacta ebeveyn zamani > cocuk zamani olan kenar (gercek agactakinden fazla mi?)
+        # times stay on the nodes: edges in the null tree with parent time > child time (more than in the real tree?)
         c['dp_time_inv_null'] += int((t[p2[1:]] > t[1:]).sum())
         c['dp_time_inv_emp'] += int((t[parent[1:]] > t[1:]).sum())
 
 
 def run_tree(R, ns, n, parent, t, label_t, p2=None, t2=None, row=None, feat_label=None):
-    """Bir agac icin dp / ts / perm olcumleri. label_t: izomorfi etiketi (zaman ya da vektor kimligi)."""
+    """dp / ts / perm measurements for one tree. label_t: isomorphism label (time or vector id)."""
     keys, star = tree_keys(n, parent)
     if n < 2:
         return
@@ -144,10 +144,10 @@ def describe_trees(R, n, parent):
     R.setdefault('max_depth', []).append(int(depth_of(parent).max()) if n > 1 else 0)
 
 
-# --- veri setleri: deneylerdeki build sirasinin birebir tekrari ----------------------------------------------------
+# --- datasets: exact repetition of the build order of the experiments------------------------------------------------
 
 def ds_mcfake(null_seeds, path='data/processed/mcfake/graphs.pkl', limit=0):
-    """E7 build ve E8 build_variants: haber sirasiyla, her agacta once ts_null sonra dp_null (ayni rng)."""
+    """E7 build and E8 build_variants: in article order, for every tree first ts_null then dp_null (same rng)."""
     with open(path, 'rb') as f:
         G = pickle.load(f)
     pp, ep = np.asarray(G['post_ptr'], dtype=np.int64), np.asarray(G['edge_ptr'], dtype=np.int64)
@@ -171,7 +171,7 @@ def ds_mcfake(null_seeds, path='data/processed/mcfake/graphs.pkl', limit=0):
 
 
 def ds_twitter(dataset, null_seeds, root='data/raw/twitter1516/rumor_detection_acl2017'):
-    """E10 build: id sirasiyla, her agacta ts_null (n > 1) sonra dp_null."""
+    """E10 build: in id order, for every tree ts_null (n > 1) then dp_null."""
     from src.data.twitter1516_probe import read_tree
     base = os.path.join(root, dataset)
     with open(os.path.join(base, 'label.txt')) as f:
@@ -181,7 +181,7 @@ def ds_twitter(dataset, null_seeds, root='data/raw/twitter1516/rumor_detection_a
 
 
 def ds_weibo(null_seeds, zip_path='data/raw/weibo/rumdect.zip'):
-    """E11 build: id sirasiyla (kesme yok), her agacta ts_null (n > 1) sonra dp_null."""
+    """E11 build: in id order (no truncation), for every tree ts_null (n > 1) then dp_null."""
     from src.data.weibo_probe import tree_of
     z = zipfile.ZipFile(zip_path)
     ids = sorted(line.split('\t')[0].split(':')[1] for line in z.read('Weibo.txt').decode('utf8').splitlines())
@@ -190,10 +190,10 @@ def ds_weibo(null_seeds, zip_path='data/raw/weibo/rumdect.zip'):
 
 
 def ds_pheme(null_seeds, path):
-    """E9 build: thread sirasiyla, her agacta ts_null (n > 1) sonra dp_null."""
+    """E9 build: in thread order, for every tree ts_null (n > 1) then dp_null."""
     from src.models.pheme_deep_threads import tree_of
     with open(path, 'rb') as f:
-        threads, _ = pickle.load(f)  # 08 onbellegi: (threads, ...) - pheme_deep_threads.main ile ayni
+        threads, _ = pickle.load(f)  # parser cache: (threads, ...) - as in pheme_deep_threads.main
     trees = [tree_of(th)[:2] for th in threads]
     return _timed(trees, null_seeds)
 
@@ -213,8 +213,8 @@ def _timed(trees, null_seeds):
 
 
 def ds_bigcn(cache, null_seeds):
-    """E12 Graphs: varyant basina ayri rng(null_seed); dp -> agac sirasiyla dp_null; perm -> n > 2 ise permutation.
-    Izomorfi etiketi = dugum TF vektoru (ayni vektorlu dugumler ayirt edilemez)."""
+    """E12 Graphs: a separate rng(null_seed) per variant; dp -> dp_null in tree order; perm -> permutation if n > 2.
+    Isomorphism label = node TF vector (nodes with the same vector cannot be told apart)."""
     with open(cache, 'rb') as f:
         C = pickle.load(f)
     ptr, P, X = C['ptr'], C['parent'], C['X'].tocsr()
@@ -237,7 +237,7 @@ def ds_bigcn(cache, null_seeds):
             fl = list(lab[a:a + n])
             if ns == null_seeds[0]:
                 describe_trees(R, n, p)
-            # dp: zaman yok, etiket = vektor; perm: topoloji sabit, vektorler karisir
+            # dp: no time, label = vector; perm: fixed topology, shuffled vectors
             run_tree(R, ns, n, p, None, fl, p2=p2)
             run_tree(R, ns, n, p, None, None, row=row, feat_label=fl)
     R['n_distinct_vectors'] = len(rowkey)
@@ -245,7 +245,7 @@ def ds_bigcn(cache, null_seeds):
     return R
 
 
-# --- ozet --------------------------------------------------------------------------------------------------------
+# --- summary -----------------------------------------------------------------------------------------------------
 
 def summarise(name, R, null_seeds):
     out = {'dataset': name}
@@ -274,16 +274,16 @@ def summarise(name, R, null_seeds):
 
 def print_summary(S, null_seeds):
     t = S['trees']
-    print(f"\n=== {S['dataset']} | agac {t['n']} | medyan boyut {t['median_size']:.0f} | tek dugum {t['single_node']} | "
-          f"yildiz {t['star_share']:.1%} | kok-disi ebeveyn {t['nonroot_parent_share']:.1%} | medyan maks. derinlik "
-          f"{t['median_max_depth']:.0f} | derin (n>=20, d>=3) {t['deep_share']:.1%}")
-    for v, title in (('dp', 'DP-Null: ebeveyni degisen dugum'), ('ts', 'TS-Null: zamani degisen dugum'),
-                     ('perm', 'perm: vektoru degisen dugum')):
+    print(f"\n=== {S['dataset']} | trees {t['n']} | median size {t['median_size']:.0f} | single node {t['single_node']} | "
+          f"star {t['star_share']:.1%} | non-root parent {t['nonroot_parent_share']:.1%} | median max. depth "
+          f"{t['median_max_depth']:.0f} | deep (n>=20, d>=3) {t['deep_share']:.1%}")
+    for v, title in (('dp', 'DP-Null: nodes with a changed parent'), ('ts', 'TS-Null: nodes with a changed time'),
+                     ('perm', 'perm: nodes with a changed vector')):
         if v not in S:
             continue
-        print(f"  {title}  (null seed {'/'.join(map(str, null_seeds))}; n >= 2 agaclar)")
+        print(f"  {title}  (null seed {'/'.join(map(str, null_seeds))}; trees with n >= 2)")
         keys = [k for k in ('all', 'non-star', 'star', 'n 2-9', 'n 10-49', 'n >=50') if k in S[v][null_seeds[0]]]
-        print(f"    {'kirilim':10s}{'agac':>8s}{'degisim':>16s}{'hic degismeyen':>18s}{'izomorf (etkisiz)':>20s}")
+        print(f"    {'breakdown':10s}{'trees':>8s}{'changed':>16s}{'unchanged':>18s}{'isomorphic (no-op)':>20s}")
         for k in keys:
             rows = [S[v][ns][k] for ns in null_seeds]
             f = lambda key: ' / '.join(f"{r[key]:.1%}" if len(null_seeds) < 3 else f"{r[key] * 100:.1f}" for r in rows)
@@ -291,11 +291,11 @@ def print_summary(S, null_seeds):
         viol = collections.Counter()
         for ns in null_seeds:
             viol.update(S[v][ns]['_viol'])
-        print('    ihlal / sayac: ' + ', '.join(f'{k} {c}' for k, c in sorted(viol.items())))
+        print('    violations / counters: ' + ', '.join(f'{k} {c}' for k, c in sorted(viol.items())))
         if '_depth' in S[v][null_seeds[0]]:
             d = S[v][null_seeds[0]]['_depth']
-            print(f"    derinlik (null seed {null_seeds[0]}): maks. {d['max_emp']:.2f} -> {d['max_null']:.2f}, "
-                  f"ort. {d['mean_emp']:.2f} -> {d['mean_null']:.2f}")
+            print(f"    depth (null seed {null_seeds[0]}): max. {d['max_emp']:.2f} -> {d['max_null']:.2f}, "
+                  f"mean {d['mean_emp']:.2f} -> {d['mean_null']:.2f}")
 
 
 def main():
@@ -303,7 +303,7 @@ def main():
     ap.add_argument('--only', nargs='*', default=['mcfake', 't15', 't16', 'weibo', 'bigcn_t15', 'bigcn_t16', 'bigcn_weibo'])
     ap.add_argument('--null-seeds', nargs='*', type=int, default=[0, 1, 2])
     ap.add_argument('--pheme', help='parsed_threads.pkl (Drive)')
-    ap.add_argument('--limit', type=int, default=0, help='MC-Fake duman testi: ilk N haber')
+    ap.add_argument('--limit', type=int, default=0, help='MC-Fake smoke test: first N articles')
     ap.add_argument('--out', default='data/processed/null_validation.pkl')
     args = ap.parse_args()
     np.seterr(invalid='ignore')
@@ -328,7 +328,7 @@ def main():
         if 'n_distinct_vectors' in R:
             S['trees']['distinct_vectors'] = R['n_distinct_vectors'] / R['n_nodes_total']
         print_summary(S, args.null_seeds)
-        print(f'  ({time.time() - t0:.0f} sn)', flush=True)
+        print(f'  ({time.time() - t0:.0f} s)', flush=True)
         old[name] = S
         os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
         with open(args.out, 'wb') as f:

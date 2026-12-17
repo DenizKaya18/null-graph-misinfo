@@ -1,16 +1,16 @@
-"""Mutlak performans tablosu (danisman sorusu 4, 30 Kasim 2026): Tablo 3 / TOST'taki her gercek - null karsilastirmasi
-icin yalnizca farki degil, her kolun MUTLAK degerini de raporlar: gercek graf, DP-Null, TS-Null / perm, kenarsiz ve
-(varsa) grafsiz referanslar (meta / b' / news_x MLP, stratified sans). Yeni kosu gerektirmez; src.utils.tost ile ayni
-dosyalar, ayni satir filtreleri, ayni birimler (null kollari null seed ortalamasi, `<null>@ort`).
+"""Absolute performance table (paper Appendix Table A4): for every real - null comparison of Table 4 / TOST, report
+not only the difference but the ABSOLUTE value of every arm: real graph, DP-Null, TS-Null / perm, edgeless and (where
+available) graph-free references (meta / b' / news_x MLP, stratified chance). Needs no new runs; it uses the same files,
+row filters and units as src.utils.tost (null arms = mean over null seeds, `<null>@ort`).
 
-Her kol icin: birim (olay / konu / katman) basina seed ortalamasi -> birim ortalamasi ve %95 t GA (df = K - 1).
-Birimler: gercek kolun ve tum null / kenarsiz kollarin ortak birimleri (TOST ile ayni K).
-Ayrica (--with-random) ayni dosyalardaki dagilim-ici (rastgele split) satirlari: tek "birim" (random) -> seed GA.
+For every arm: mean over seeds per unit (event / topic / fold) -> mean over units and 95% t CI (df = K - 1).
+Units: those shared by the real arm and all null / edgeless arms (the same K as TOST).
+Optionally (--with-random) the in-distribution (random split) rows of the same files: a single "unit" (random) -> seed CI.
 
-Kullanim:
-    python -m src.utils.abs_table --local data/processed [--out data/processed/abs_local.pkl]            # HGB (yerel)
+Usage:
+    python -m src.utils.abs_table --local data/processed [--out data/processed/abs_local.pkl]            # HGB (local)
     python -m src.utils.abs_table --drive <Drive>/results --out <Drive>/results/abs_drive.pkl              # Colab: GNN
-    [--with-random] [--csv tablo.csv]
+    [--with-random] [--csv table.csv]
 """
 
 import argparse
@@ -59,7 +59,7 @@ def run_spec(sp, roots, with_random):
         return []
     files = [f for f in sp['files'] if os.path.exists(os.path.join(root, f.rpartition(':')[0]))]
     if not files or files[0] != sp['files'][0]:
-        print(f'[atlandi] {sp["key"]}: {sp["files"][0]} yok')
+        print(f'[skipped] {sp["key"]}: {sp["files"][0]} not found')
         return []
     rows, _ = load([os.path.join(root, f) for f in files], set(sp['nulls']))
     add_means(rows, set(sp['nulls']), list(sp['metrics']))
@@ -77,7 +77,7 @@ def run_spec(sp, roots, with_random):
                                  and (sp['stage'] is None or r['stage'] == sp['stage']))
                 rec = {'key': sp['key'], 'label': sp['label'], 'P': P, 'subset': sub, 'metric': metric,
                        'n_null': len(files), 'arms': {}}
-                if P in RANDOM_P:  # dagilim ici: seed GA
+                if P in RANDOM_P:  # in distribution: seed CI
                     for name, model in arms:
                         v = seed_values(rows, sel, model, metric)
                         if v:
@@ -107,7 +107,7 @@ def arm_label(name):
 
 
 def print_table(res):
-    print('\nMutlak degerler: birim ortalamasi [%95 t GA yari genisligi]; K = birim sayisi (dagilim icinde: seed)')
+    print('\nAbsolute values: mean over units [half-width of the 95% t CI]; K = number of units (in distribution: seeds)')
     for r in res:
         cells = ' | '.join(f'{arm_label(n)} {m:.3f}±{h:.3f}' for n, (m, h, K) in r['arms'].items())
         K = r['arms']['real'][2]
@@ -145,10 +145,10 @@ def main():
     if args.out:
         with open(args.out, 'wb') as f:
             pickle.dump(res, f)
-        print(f'kaydedildi: {args.out}')
+        print(f'saved: {args.out}')
     if args.csv:
         write_csv(res, args.csv)
-        print(f'kaydedildi: {args.csv}')
+        print(f'saved: {args.csv}')
 
 
 if __name__ == '__main__':

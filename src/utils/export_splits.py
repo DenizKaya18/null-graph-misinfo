@@ -1,24 +1,26 @@
-"""Split ID'lerinin disa aktarimi (tekrarlanabilirlik, danisman sorusu 7): makaledeki her deneyin egitim / dogrulama /
-test kumelerini orijinal kimliklerle (haber ID, kaynak tweet ID, Weibo olay ID) dosyaya yazar.
+"""Export of the split IDs (reproducibility): writes the train / validation / test sets of every experiment in the
+paper with their original identifiers (article ID, source tweet ID, Weibo event ID).
 
-Yeni bolme mantigi YOK: deneylerin kendi split fonksiyonlari ayni seed'lerle cagrilir, boylece dosyadaki split'ler
-modellerin gordugu split'lerin aynisidir.
-  mcfake         mcfake_meta_probe.Splits.specs / get_split (E1, E4, E6, E7, E8; P1-P5, 5 seed) + mcfake_chrono (C1-C4)
-  pheme_hgb      pheme_deep_threads.hgb_splits (E9 HGB; gorev x alt kume; random 70/30 5 seed + LOEO)
-  pheme_gnn      pheme_deep_threads.gnn_specs (E9 GNN, E13 dil modelleri; random 70/15/15 + LOEO, 5 seed; ft ilk 3 seed)
-  twitter15/16   twitter1516_probe.build + hgb_splits (E10 HGB, ham agaclar)
-  weibo          weibo_probe.build + hgb_splits (E11 HGB, ham agaclar, yalniz rumour)
-  bigcn_*        bigcn_event_split.specs (E12, E14 Bi-GCN; havuz x random 5 kat / olay-iddia katmanlari, 3 seed)
+There is NO new splitting logic: the experiments' own split functions are called with the same seeds, so the splits
+in the files are exactly those the models saw.
+  mcfake         mcfake_meta_probe.Splits.specs / get_split (E1, E4, E6, E7, E8; P1-P5, 5 seeds) + mcfake_chrono (C1-C4)
+  pheme_hgb      pheme_deep_threads.hgb_splits (E9 HGB; task x subset; random 70/30 with 5 seeds + LOEO)
+  pheme_gnn      pheme_deep_threads.gnn_specs (E9 GNN, E13 language models; random 70/15/15 + LOEO, 5 seeds;
+                 fine-tuning uses the first 3 seeds)
+  twitter15/16   twitter1516_probe.build + hgb_splits (E10 HGB, raw trees)
+  weibo          weibo_probe.build + hgb_splits (E11 HGB, raw trees, rumour only)
+  bigcn_*        bigcn_event_split.specs (E12, E14 Bi-GCN; pool x random 5 folds / event or claim folds, 3 seeds)
 
-Cikti (--out, varsayilan splits/): her aile icin <aile>.csv.gz (genis bicim: satir = ornek, sutun = split; hucre
-tr / va / te, bos = o split'te kullanilmiyor) + manifest.json (split basina boyutlar, rol basina SHA-256, grup
-ortusme sayilari) + README.md (elle yazilir).
+Output (--out, default splits/): for every family <family>.csv.gz (wide format: row = item, column = split; cell
+tr / va / te, empty = not used in that split) + manifest.json (sizes per split, SHA-256 per role, group overlap
+counts) + README.md (written by hand).
 
-Kontroller (her split'te): tr / va / te ortusmez; grup bilgisi olan ailelerde testteki ve dogrulamadaki orneklerin
-grubu egitimde kac kez goruluyor (manifest: te_grp_in_tr, va_grp_in_tr). Ikinci cagri ayni ciktiyi vermeli
-(--twice: deterministiklik). --check-rows: HGB satirlarindaki n_te ile karsilastirma (E10 / E11 sonuc dosyalari).
+Checks (in every split): tr / va / te do not overlap; for families with group information, how many test and
+validation items have a group that occurs in training (manifest: te_grp_in_tr, va_grp_in_tr). A second call must
+give the same output (--twice: determinism). --check-rows: comparison with n_te in the HGB result rows (E10 / E11
+result files).
 
-Kullanim (yerel; PHEME Colab'da, parsed_threads.pkl Drive'da):
+Usage (local; PHEME on Colab, parsed_threads.pkl on Drive):
     python -m src.utils.export_splits mcfake --graphs data/processed/mcfake/graphs.pkl
     python -m src.utils.export_splits twitter15 [--check-rows data/processed/e10/e10_t15.pkl]
     python -m src.utils.export_splits weibo [--check-rows data/processed/e11/e11_weibo.pkl]
@@ -44,24 +46,24 @@ def sha(ids):
 
 
 class Table:
-    """Bir ailenin genis split tablosu: sabit sutunlar (etiket, grup, alt kume) + split sutunlari."""
+    """Wide split table of one family: fixed columns (label, group, subset) + split columns."""
 
     def __init__(self, name, ids, fixed):
         self.name = name
         self.ids = np.array([str(i) for i in ids])
-        assert len(set(self.ids)) == len(self.ids), f'{name}: tekrarlanan ID'
+        assert len(set(self.ids)) == len(self.ids), f'{name}: duplicate ID'
         self.fixed = {k: np.asarray(v) for k, v in fixed.items()}
         assert all(len(v) == len(self.ids) for v in self.fixed.values())
         self.cols, self.meta = {}, {}
 
     def add(self, key, tr, va, te, groups=None):
-        assert key not in self.cols, f'{self.name}: {key} iki kez'
+        assert key not in self.cols, f'{self.name}: {key} added twice'
         tr, va, te = (np.asarray(x, dtype=np.int64) for x in (tr, va, te))
         parts = {'tr': tr, 'va': va, 'te': te}
         for r, x in parts.items():
-            assert len(np.unique(x)) == len(x), f'{key}: {r} icinde tekrar'
+            assert len(np.unique(x)) == len(x), f'{key}: duplicate within {r}'
         for a, b in (('tr', 'va'), ('tr', 'te'), ('va', 'te')):
-            assert not np.intersect1d(parts[a], parts[b]).size, f'{key}: {a} ve {b} ortusuyor'
+            assert not np.intersect1d(parts[a], parts[b]).size, f'{key}: {a} and {b} overlap'
         col = np.full(len(self.ids), '', dtype='<U2')
         for r, x in parts.items():
             col[x] = r
@@ -96,7 +98,7 @@ class Table:
                           'table_sha256': self.digest(), 'splits': self.meta}
         with open(man_path, 'w', encoding='utf8') as f:
             json.dump(dict(sorted(man.items())), f, indent=1, ensure_ascii=False)
-        print(f'{self.name}: {len(self.ids)} ornek x {len(keys)} split -> {path} ({os.path.getsize(path) / 2 ** 10:.0f} KB)')
+        print(f'{self.name}: {len(self.ids)} items x {len(keys)} splits -> {path} ({os.path.getsize(path) / 2 ** 10:.0f} KB)')
         return path
 
 
@@ -110,7 +112,7 @@ def subset_flags(subsets, n):
 
 
 def hgb_table(name, T, ids, tasks, seeds, fixed):
-    """E9 / E10 / E11 HGB split'leri: gorev x alt kume x (random seed'ler + LOEO katmanlari)."""
+    """E9 / E10 / E11 HGB splits: task x subset x (random seeds + LOEO folds)."""
     from src.models.pheme_deep_threads import hgb_splits, task_labels
 
     tab = Table(name, ids, fixed)
@@ -123,7 +125,7 @@ def hgb_table(name, T, ids, tasks, seeds, fixed):
     return tab
 
 
-# --- aileler ------------------------------------------------------------------------------------------------
+# --- families -----------------------------------------------------------------------------------------------
 
 def fam_mcfake(args):
     from src.data.mcfake_chrono import specs as chrono_specs
@@ -140,7 +142,7 @@ def fam_mcfake(args):
             tr, va, te = D.get_split(spec, seed)
             tab.add(f"{spec['P']}|{spec['name']}|s{seed}", tr, va, te, groups=topic)
     for P, (sub, (tr, va, te)) in chrono_specs(D, D.X['zaman_mutlak'][:, 0]).items():
-        if P.startswith('C'):  # P1 / P2 = random seed 0, zaten var
+        if P.startswith('C'):  # P1 / P2 = random seed 0, already included
             tab.add(f'{P}|chrono|{sub}', tr, va, te, groups=topic)
     return [tab]
 
@@ -196,7 +198,7 @@ FAMILIES = {'mcfake': fam_mcfake, 'pheme': fam_pheme, 'twitter15': fam_twitter, 
 
 
 def check_rows(tab, path):
-    """HGB sonuc satirlarindaki n_te (gorev, alt kume, P, grup, seed) ile disa aktarilan test boyutu ayni mi?"""
+    """Does n_te in the HGB result rows (task, subset, P, group, seed) equal the exported test size?"""
     with open(path, 'rb') as f:
         R = pickle.load(f)
     seen, bad = {}, []
@@ -210,8 +212,8 @@ def check_rows(tab, path):
         if m is None or m['n_te'] != n:
             bad.append((key, n, m and m['n_te']))
     missing = [k for k in tab.meta if k not in seen]
-    print(f'  n_te kontrolu ({os.path.basename(path)}): {len(seen)} split, uyusmayan {len(bad)}, '
-          f'sonuc dosyasinda olmayan {len(missing)}')
+    print(f'  n_te check ({os.path.basename(path)}): {len(seen)} splits, mismatched {len(bad)}, '
+          f'not in the result file {len(missing)}')
     for b in bad[:10]:
         print('   ', b)
     return not bad
@@ -223,12 +225,12 @@ def main():
     ap.add_argument('--out', default='splits')
     ap.add_argument('--graphs', default='data/processed/mcfake/graphs.pkl', help='mcfake')
     ap.add_argument('--threads', help='pheme: parsed_threads.pkl')
-    ap.add_argument('--raw', help='twitter / weibo ham veri yolu (varsayilan data/raw/...)')
-    ap.add_argument('--cache', help='bigcn_*: E12 onbellegi (data/processed/e12/<t15|t16|weibo>.pkl)')
-    ap.add_argument('--seeds', type=int, default=5, help='MC-Fake / PHEME / HGB split seed sayisi')
+    ap.add_argument('--raw', help='twitter / weibo raw data path (default data/raw/...)')
+    ap.add_argument('--cache', help='bigcn_*: E12 cache (data/processed/e12/<t15|t16|weibo>.pkl)')
+    ap.add_argument('--seeds', type=int, default=5, help='number of MC-Fake / PHEME / HGB split seeds')
     ap.add_argument('--bigcn-seeds', type=int, default=3)
-    ap.add_argument('--check-rows', help='HGB sonuc dosyasi (n_te kontrolu)')
-    ap.add_argument('--twice', action='store_true', help='iki kez uret, ayni mi (deterministiklik)')
+    ap.add_argument('--check-rows', help='HGB result file (n_te check)')
+    ap.add_argument('--twice', action='store_true', help='generate twice and compare (determinism)')
     args = ap.parse_args()
     if args.family.startswith('bigcn_') and not args.cache:
         args.cache = f"data/processed/e12/{args.family.split('_', 1)[1]}.pkl"
@@ -237,8 +239,8 @@ def main():
     if args.twice:
         again = FAMILIES[args.family](args)
         for a, b in zip(tabs, again):
-            assert a.digest() == b.digest(), f'{a.name}: ikinci uretim farkli'
-        print('  deterministiklik: iki uretim ayni')
+            assert a.digest() == b.digest(), f'{a.name}: second generation differs'
+        print('  determinism: both generations identical')
     ok = True
     for tab in tabs:
         if args.check_rows:
@@ -246,11 +248,11 @@ def main():
         tab.write(args.out)
         leak = {k: m for k, m in tab.meta.items() if m.get('te_grp_in_tr')}
         loeo = [k for k in tab.meta if any(p == 'loeo' or p.startswith(('loto:', 'psin')) for p in k.split('|'))]
-        print(f'  grup ortusmesi: held-out split {len(loeo)}, testte egitim grubu goren {sum(k in leak for k in loeo)}; '
-              f'dogrulamasi egitimle grup paylasan held-out split {sum(tab.meta[k].get("va_grp_in_tr", 0) > 0 for k in loeo)}')
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk')
+        print(f'  group overlap: held-out splits {len(loeo)}, with a training group in test {sum(k in leak for k in loeo)}; '
+              f'held-out splits whose validation shares groups with training {sum(tab.meta[k].get("va_grp_in_tr", 0) > 0 for k in loeo)}')
+    print(f'done: {(time.time() - t0) / 60:.1f} min')
     if not ok:
-        raise SystemExit('n_te uyusmazligi')
+        raise SystemExit('n_te mismatch')
 
 
 if __name__ == '__main__':

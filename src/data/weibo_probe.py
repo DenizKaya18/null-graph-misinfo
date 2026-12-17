@@ -1,29 +1,30 @@
-"""E11: Weibo (Ma ve ark. 2016 ham repost agaclari) - farkli platformda yapi x zaman null testi + zaman karistiricisi
-(danisman 22 Ekim madde 3, "ucuncu veri kumesi"; notes/dataset_weibo.md, notes/path_a_sizinti_eksenleri.md -> E11).
+"""E11: Weibo (raw repost trees of Ma et al., 2016) - structure x time null test on another platform + time confounder.
 
-Veri: rumdect.zip (Dropbox, 607 MB, API gerekmez; BiGCN README'sindeki baglanti). Weibo.txt 'eid:<id> label:<0/1>
-<post id'leri>' (1 = rumour, Sina topluluk yonetim merkezinin "sahte bilgi" raporlari; 0 = non-rumour), Weibo/<eid>.json
-= gonderi listesi, ilki kaynak; alanlar mid, parent (ebeveyn mid'i, kaynak icin 'None'), t (unix sn), uid, kullanici
-profili, text (repost metni, //@ zinciri temizlenmis). Kenar = REPOST (PHEME'deki reply degil). Ebeveyni bulunamayan
-gonderi kaynaga baglanir; sira: kokten sinirdaki en erken gonderi (E9 / E10 ile ayni).
+Data: rumdect.zip (Dropbox, 607 MB, no API needed; the link in the Bi-GCN README). Weibo.txt lines are
+'eid:<id> label:<0/1> <post ids>' (1 = rumour, "false information" reports of the Sina community management centre;
+0 = non-rumour); Weibo/<eid>.json = list of posts, the first being the source; fields mid, parent (parent mid, 'None'
+for the source), t (unix seconds), uid, user profile, text (repost text with the //@ chain removed). Edge = REPOST
+(not a reply as in PHEME). A post whose parent is missing is attached to the source; order: from the root, the
+earliest post on the frontier (as in E9 / E10).
 
-Ornekleme (800 olay): kok-disi ebeveynli repost %35.2, ebeveynden once zamanli 0; maks. derinlik medyani rumour 6 /
-non-rumour 3. ZAMAN KARISTIRICISI: non-rumour kaynak zamani medyani 2015-11, rumour 2013-01 -> siniflar farkli
-donemlerden toplanmis; yapi farki platformun zaman icindeki degisimini de tasiyor olabilir.
+Sample (800 events): 35.2% of reposts have a non-root parent, 0 are timed before their parent; median max. depth
+rumour 6 / non-rumour 3. TIME CONFOUNDER: median source time 2015-11 for non-rumours, 2013-01 for rumours -> the
+classes were collected in different periods; structural differences may also reflect changes of the platform over time.
 
-Gorev: rumour (ikili; 4sinif / veracity yok). Ozellikler:
-  meta        log gonderi, log farkli uid, kaynak hesap profili (log takipci / takip / gonderi, onayli), E9'un 4 zamansal
-              ozelligi (news_x karsiligi)
-  S / Z / J   E7'nin yapi / zaman cok-kumesi / yapi x zaman gruplari; statik S+Z; TS-Null; DP-Null; Z tek basina
-  zaman_mutlak  kaynak gonderi zamani (Pelrine 2021 probu)
-  metin       kaynak metni karakter 1-3 gram TF-IDF -> kNN (metin_kNN, Cince icin kelime bolme gerekmez)
-  kaynak_hesap_cogunlugu
-Alt kumeler: hepsi / orta / derin (E9 tanimlari) + z_esl (zaman-eslesik: iki sinifin da bulundugu her takvim ayinda
-iki siniftan esit sayida olay, seed 0 -> ay icinde zaman etiketi tasiyamaz) + z_der (z_esl ve derin).
-Protokoller: random (etikete gore tabakali 70 / 30, 5 seed) ve 'loeo' = iddia kumesi katmanlari (kaynak metni
-TF-IDF kosinus >= --cos ile birlesen bilesenler, 5 katman; ayni soylentinin tekrar paylasimlari ayni katmanda).
+Task: rumour (binary; no 4-class / veracity). Features:
+  meta        log posts, log distinct uids, source account profile (log followers / friends / statuses, verified), the
+              4 temporal features of E9 (the news_x counterpart)
+  S / Z / J   E7's structure / time-multiset / structure x time groups; statik (static) S+Z; TS-Null; DP-Null; Z alone
+  zaman_mutlak  absolute source posting time (the probe of Pelrine et al., 2021)
+  metin       character 1-3-gram TF-IDF of the source text -> kNN (metin_kNN; no word segmentation needed for Chinese)
+  kaynak_hesap_cogunlugu  (source-account majority)
+Subsets: hepsi (all) / orta (medium) / derin (deep) (E9 definitions) + z_esl (time-matched: in every calendar month that
+contains both classes, an equal number of events from each class, seed 0 -> within a month time carries no label)
++ z_der (z_esl and deep).
+Protocols: random (stratified by label 70 / 30, 5 seeds) and 'loeo' = claim-cluster folds (components joined by source
+text TF-IDF cosine >= --cos, 5 folds; reposts of the same rumour fall in the same fold).
 
-Kullanim (yerel, CPU):
+Usage (local, CPU):
     python -m src.data.weibo_probe <rumdect.zip> --out results/e11_weibo.pkl [--max-events N]
     python -m src.models.pheme_deep_threads --report results/e11_weibo.pkl
 """
@@ -47,7 +48,7 @@ from src.models.pheme_deep_threads import (SUBSETS, auc_bin, depth_of, describe,
 
 MODELS = ['meta', 'Emp S+Z+J', 'statik S+Z', 'TS-Null', 'DP-Null', 'S', 'Z', 'J', 'meta+SZJ', 'meta+DP-Null',
           'zaman_mutlak']
-# null seed tekrarlari (--only-null): null agaca bagli modeller + Emp (kontrol: null seed'den bagimsiz olmali)
+# null-seed repetitions (--only-null): models that depend on the null tree + Emp (check: must not depend on the null seed)
 NULL_MODELS = ['Emp S+Z+J', 'TS-Null', 'DP-Null', 'meta+SZJ', 'meta+DP-Null']
 SUB_ORDER = ['hepsi', 'orta', 'derin', 'z_esl', 'z_der']
 
@@ -60,7 +61,7 @@ def num(x):
 
 
 def tree_of(posts):
-    """Gonderi listesi (ilki kaynak) -> (parent [n], t [n] sn kaynaga gore, istatistik)."""
+    """List of posts (the first is the source) -> (parent [n], t [n] seconds after the source, statistics)."""
     st = collections.Counter()
     root = posts[0]['mid']
     t = {p['mid']: num(p['t']) for p in posts}
@@ -132,13 +133,13 @@ def build(zip_path, null_seed=0, cos=0.5, max_events=0):
         T['feat']['ts'].append(tree_features(n, parent, t_ts))
         T['feat']['dp'].append(tree_features(n, p_dp, t))
         if (k + 1) % 500 == 0:
-            print(f'  {k + 1}/{len(ids)} olay ({time.time() - t0:.0f} sn)', flush=True)
+            print(f'  {k + 1}/{len(ids)} events ({time.time() - t0:.0f} s)', flush=True)
     T['feat'] = {v: tuple(np.array([r[j] for r in rows], dtype=np.float64) for j in range(3))
                  for v, rows in T['feat'].items()}
     T['n_nodes'], T['max_depth'] = np.array(n_nodes), np.array(max_depth)
     T['src_uid'], T['t_abs'] = np.array(src_uid), np.array(src_t)
     y = T['y4']
-    # zaman-eslesik: iki sinifin da bulundugu her ayda iki siniftan esit sayida olay (seed 0) -> zaman etiketi tasiyamaz
+    # time-matched: in every month that contains both classes, an equal number of events per class (seed 0) -> time carries no label
     month = np.floor(T['t_abs'] / (86400 * 30.44)).astype(np.int64)
     zrng = np.random.default_rng(0)
     zm = np.zeros(len(y), dtype=bool)
@@ -166,7 +167,7 @@ def build(zip_path, null_seed=0, cos=0.5, max_events=0):
 
 
 def run_extra(T, seeds):
-    """rumour gorevinde kaynak hesap cogunlugu + kaynak metni kNN (E10 ile ayni kurallar)."""
+    """Source-account majority + source-text kNN on the rumour task (same rules as E10)."""
     rows, y, k = [], T['y4'], 2
     for sub, idx in T['subsets'].items():
         for P, grp, seed, tr, te in hgb_splits(idx, y, T['event'], seeds):
@@ -204,8 +205,8 @@ def main():
     ap.add_argument('--seeds', type=int, default=5)
     ap.add_argument('--cos', type=float, default=0.5)
     ap.add_argument('--null-seed', type=int, default=0)
-    ap.add_argument('--only-null', action='store_true', help='sadece NULL_MODELS, ek problar yok (null seed tekrari)')
-    ap.add_argument('--max-events', type=int, default=0, help='hizli deneme: rastgele N olay')
+    ap.add_argument('--only-null', action='store_true', help='only NULL_MODELS, no extra probes (null-seed repetition)')
+    ap.add_argument('--max-events', type=int, default=0, help='quick test: N random events')
     ap.add_argument('--B', type=int, default=10000)
     args = ap.parse_args()
     t0 = time.time()
@@ -218,23 +219,23 @@ def main():
     with contextlib.redirect_stdout(buf):
         st, y = T['stats'], T['y4']
         nr = int((T['n_nodes'] - 1).sum())
-        print(f'Weibo: {len(y)} olay, {T["n_nodes"].sum()} gonderi | ebeveyni bulunamayan {st["parent_missing"] / max(nr, 1):.1%}, '
-              f'ebeveynden once zamanli {st["time_inversions"]}')
+        print(f'Weibo: {len(y)} events, {T["n_nodes"].sum()} posts | parent missing {st["parent_missing"] / max(nr, 1):.1%}, '
+              f'timed before parent {st["time_inversions"]}')
         describe(T, tree_lines=False)
         for l in (0, 1):
             q = np.quantile(T['t_abs'][y == l], [0.1, 0.5, 0.9])
-            print(f'etiket {l}: kaynak zamani p10 / p50 / p90 {" / ".join(map(day, q))} | maks. derinlik medyani '
-                  f'{np.median(T["max_depth"][y == l]):.0f} | gonderi medyani {np.median(T["n_nodes"][y == l]):.0f}')
+            print(f'label {l}: source time p10 / p50 / p90 {" / ".join(map(day, q))} | median max. depth '
+                  f'{np.median(T["max_depth"][y == l]):.0f} | median posts {np.median(T["n_nodes"][y == l]):.0f}')
         zs = {k: len(T['subsets'].get(k, [])) for k in ('z_esl', 'z_der')}
-        print(f'zaman-eslesik (ay bazinda dengelenmis, iki sinifin bulundugu {T["z_months"]} ay): '
-              f'z_esl {zs["z_esl"]}, z_der {zs["z_der"]} (20 altinda ise atlandi)')
-        print(f'iddia kumeleri (karakter TF-IDF cos >= {args.cos}): {T["n_claims"]} bilesen, en buyugu {T["max_claim"]} | '
-              f'farkli kaynak hesap {len(set(T["src_uid"]))}')
+        print(f'time-matched (balanced per month, {T["z_months"]} months containing both classes): '
+              f'z_esl {zs["z_esl"]}, z_der {zs["z_der"]} (skipped if below 20)')
+        print(f'claim clusters (character TF-IDF cos >= {args.cos}): {T["n_claims"]} components, largest {T["max_claim"]} | '
+              f'distinct source accounts {len(set(T["src_uid"]))}')
         for f in sorted(set(T['event'])):
             m = T['event'] == f
             print(f'  {f}: n {m.sum()} | rumour {y[m].mean():.1%}')
     print(buf.getvalue(), flush=True)
-    print(f'agaclar + ozellikler hazir ({time.time() - t0:.0f} sn)', flush=True)
+    print(f'trees + features ready ({time.time() - t0:.0f} s)', flush=True)
     from src.models.pheme_deep_threads import report
     rows = run_hgb(T, range(args.seeds), NULL_MODELS if args.only_null else MODELS, tasks=['rumour']) + ([] if args.only_null else run_extra(T, range(args.seeds)))
     R = {'config': {'cos': args.cos, 'max_events': args.max_events}, 'describe': buf.getvalue(), 'done': {('hgb',)},
@@ -243,7 +244,7 @@ def main():
     os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
     with open(args.out, 'wb') as f:
         pickle.dump(R, f)
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.out}')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.out}')
     report(R, args.B)
 
 

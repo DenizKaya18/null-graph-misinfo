@@ -1,20 +1,19 @@
-"""E2: MC-Fake'te egitim-test neredeyse ayni icerik orani + metin kNN probu
-(notes/path_a_sizinti_eksenleri.md -> E2, eksen E).
+"""E2: share of near-identical train-test content on MC-Fake + text kNN probe.
 
-Mu ve ark. 2023 (notes/48): rastgele split'te test postlarinin %16-30'unun egitimde neredeyse aynisi var.
-Burada ayni olcum MC-Fake haberleri icin, 09'un split'lerinde:
+Mu et al. (2023): under random splits, 16-30% of test posts have a near-identical post in training.
+Here the same measurement for MC-Fake articles, on the splits of the MC-Fake experiments:
 
-  baslik_ayni   normalize basligi (kucuk harf, bosluk) egitimde birebir gecen test haberi orani
-  cos>=0.9/0.8  baslik + metnin (ilk 3000 karakter) TF-IDF kosinusune gore egitimdeki en yakin
-                komsusu bu esigin ustunde olan test haberi orani
-  etiket_uyum   cos >= 0.9 olan test haberlerinde en yakin komsunun etiketinin ayni olma orani
-  kNN F1/AUC    k=10, benzerlik agirlikli, sinif onseline gore dengelenmis fake payi (esik 0.5).
-                Basit bir "metin kisayolu" probu: 11'deki T (MiniLM + MLP) ile kiyaslanabilir.
-  kNN AUC (cos<0.8)  ayni prob, sadece egitimde yakin kopyasi olmayan test haberlerinde.
+  baslik_ayni   share of test articles whose normalised title (lower case, whitespace) occurs verbatim in training
+  cos>=0.9/0.8  share of test articles whose nearest training neighbour by TF-IDF cosine of title + text
+                (first 3000 characters) is above this threshold
+  etiket_uyum   among test articles with cos >= 0.9, share whose nearest neighbour has the same label
+  kNN F1/AUC    k=10, similarity-weighted fake share balanced by the class prior (threshold 0.5).
+                A simple "text shortcut" probe, comparable to a sentence-embedding text model.
+  kNN AUC (cos<0.8)  the same probe, only on test articles without a near duplicate in training.
 
-TF-IDF sozlugu tum haberler uzerinden kuruluyor (etiketsiz, transduktif; sadece IDF agirliklari).
+The TF-IDF vocabulary is built on all articles (unlabelled, transductive; IDF weights only).
 
-Kullanim:
+Usage:
     python -m src.data.mcfake_near_dup data/processed/mcfake/graphs.pkl data/processed/mcfake/texts.pkl [--seeds 5]
 """
 
@@ -35,7 +34,7 @@ CHUNK = 1000
 
 
 def nearest(X, tr, te, k=K):
-    """Her test haberi icin egitimdeki en yakin k komsu: (benzerlik, egitim indeksi), azalan sirada."""
+    """The k nearest training neighbours of every test article: (similarity, training index), descending."""
     Xtr = X[tr].T.tocsc()
     sims = np.empty((len(te), k), dtype=np.float32)
     nbr = np.empty((len(te), k), dtype=np.int64)
@@ -78,7 +77,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("graphs_pkl")
     ap.add_argument("texts_pkl")
-    ap.add_argument("--seeds", type=int, default=5, help="rastgele split seed sayisi (konu split'lerinde 1)")
+    ap.add_argument("--seeds", type=int, default=5, help="number of random-split seeds (1 for topic splits)")
     args = ap.parse_args()
     t0 = time.time()
     D = Splits(args.graphs_pkl)
@@ -88,7 +87,7 @@ def main():
     titles = [" ".join(T[nid][0].lower().split()) for nid in D.news_id]
     X = TfidfVectorizer(sublinear_tf=True, min_df=2, max_df=0.5, stop_words="english",
                         dtype=np.float32).fit_transform(docs)
-    print(f"TF-IDF: {X.shape}, {X.nnz} nnz ({time.time() - t0:.0f} sn)")
+    print(f"TF-IDF: {X.shape}, {X.nnz} nnz ({time.time() - t0:.0f} s)")
 
     rows = []
     for spec in D.specs():
@@ -98,10 +97,10 @@ def main():
             tr, _, te = D.get_split(spec, seed)
             rows.append({"P": spec["P"], "group": spec["group"], "split": spec["name"], "seed": seed,
                          **evaluate(D, X, titles, tr, te)})
-        print(f"  {spec['P']}/{spec['name']:16s} tamam ({time.time() - t0:.0f} sn)")
+        print(f"  {spec['P']}/{spec['name']:16s} done ({time.time() - t0:.0f} s)")
 
     keys = ["baslik_ayni", "cos>=0.9", "cos>=0.8", "etiket_uyum", "kNN_F1", "kNN_AUC", "kNN_AUC_cos<0.8"]
-    print(f"\n## Ozet (seed ortalamasi, LOTO/PSIN = split ortalamasi)\n{'':12s}" + "".join(f"{k:>16s}" for k in keys))
+    print(f"\n## Summary (mean over seeds; LOTO/PSIN = mean over splits)\n{'':12s}" + "".join(f"{k:>16s}" for k in keys))
     for P, g in (("P1", "random"), ("P2", "random"), ("P3", "loto"), ("P4", "loto"), ("P3", "psin"), ("P4", "psin")):
         sel = [r for r in rows if r["P"] == P and r["group"] == g]
         line = f"{P + ' ' + g:12s}"
@@ -113,11 +112,11 @@ def main():
             v = [S.fmean(x) for x in per_seed.values()]
             line += f"{S.fmean(v) if v else float('nan'):>11.3f}" + (f" sd{S.stdev(v):.2f}" if len(v) > 1 else "      ")
         print(line)
-    print(f"\n## LOTO fold bazinda\n{'':22s}{'test fake':>10s}" + "".join(f"{k:>16s}" for k in keys))
+    print(f"\n## Per LOTO fold\n{'':22s}{'test fake':>10s}" + "".join(f"{k:>16s}" for k in keys))
     for P in ("P3", "P4"):
         for r in [r for r in rows if r["P"] == P and r["group"] == "loto"]:
             print(f"{P + ' ' + r['split']:22s}{r['test_fake']:>10.1%}" + "".join(f"{r[k]:>16.3f}" for k in keys))
-    print(f"\nsure: {time.time() - t0:.0f} sn")
+    print(f"\ntime: {time.time() - t0:.0f} s")
 
 
 if __name__ == "__main__":

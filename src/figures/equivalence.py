@@ -1,21 +1,23 @@
-"""Sekil (esdegerlik; makalede §4.2'deki sekil): gercek graf - null graf farklari, %90 GA ve +/- delta esdegerlik bandi (paper/results.md §4.2, Tablo 3).
+"""Figure (equivalence; paper §4.2, Figure 3): real graph - null graph differences, 90% CIs and the +/- delta
+equivalence band.
 
-Girdi: src.utils.tost ciktilari. Iki bicim okunuyor:
+Input: output of src.utils.tost, in either of two formats:
   - pickle ({'delta', 'results'}; `python -m src.utils.tost --local data/processed --out data/processed/tost_local.pkl`,
-    Colab'da `--drive ... --out results/19_tost.pkl`)
-  - tost'un yazdirdigi tablo (19_tost.log); pickle yoksa yedek. Sayilar 3 ondalikla, sekil cozunurlugu icin yeterli.
+    on Colab `--drive ... --out results/19_tost.pkl`)
+  - the table printed by tost (19_tost.log), as a fallback if there is no pickle. Numbers have 3 decimals, enough
+    for the figure's resolution. Both the English (yes/no) and the earlier Turkish (evet/hayir) tables are read.
 
-Iki panel: (a) gercek - DP-Null, (b) gercek - TS-Null / permutasyon. Kenarsiz karsilastirmalar sekilde yok
-(ayri bir mudahale; metinde 9 / 28). Satirlar veri kumesine gore gruplu.
+Two panels: (a) real - DP-Null, (b) real - TS-Null / permutation. Edgeless comparisons are not in the figure
+(a different intervention; 9 / 28 in the text). Rows are grouped by dataset.
 
-Sinif (paper/results.md ile ayni kural):
-  esdeger        %90 GA (-delta, +delta) icinde
-  guc yetersiz   esdeger degil, |ort| <= 0.010
-  null iyi       esdeger degil, |ort| > 0.010 ve ort < 0  (ya da GA 0'in tamamen altinda)
-  gercek iyi     esdeger degil, |ort| > 0.010 ve ort > 0  (ya da GA 0'in tamamen ustunde)
-Renk + marker sekli birlikte (baski / renk korlugu icin).
+Classes (the same rule as in the paper):
+  equivalent       90% CI within (-delta, +delta)
+  underpowered     not equivalent, |mean| <= 0.010
+  null better      not equivalent, |mean| > 0.010 and mean < 0  (or CI entirely below 0)
+  real better      not equivalent, |mean| > 0.010 and mean > 0  (or CI entirely above 0)
+Colour and marker shape together (for print / colour blindness).
 
-Kullanim:
+Usage:
     python -m src.figures.equivalence data/processed/tost_local.pkl data/processed/19_tost.pkl \
         --out paper/figures/equivalence.pdf [--png]
 """
@@ -34,7 +36,7 @@ from matplotlib.lines import Line2D  # noqa: E402
 
 SMALL = 0.010
 
-# dataviz varsayilan paleti, kategorik slot 1-3 sabit sirada + notr gri; metin tokenleri
+# default palette, categorical slots 1-3 in fixed order + neutral grey; text tokens
 COL = {'eq': '#2a78d6', 'under': '#8c8b86', 'null': '#eb6834', 'real': '#1baf7a'}
 MARK = {'eq': 'o', 'under': 'o', 'null': '<', 'real': '>'}
 FILL = {'eq': True, 'under': False, 'null': True, 'real': True}
@@ -58,7 +60,7 @@ def load(path):
                 for r in d['results']], d['delta']
     rows, delta = [], 0.02
     pat = re.compile(r'(.+?)\s{2,}(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+([+-][\d.]+)\s+'
-                     r'\[([+-][\d.]+), ([+-][\d.]+)\]\s+([\d.]+)\s+(evet|hayir)\s+([\d.]+)')
+                     r'\[([+-][\d.]+), ([+-][\d.]+)\]\s+([\d.]+)\s+(evet|hayir|yes|no)\s+([\d.]+)')
     for line in open(path, encoding='utf-8'):
         m = re.search(r'delta = ([\d.]+)', line)
         if m:
@@ -67,7 +69,7 @@ def load(path):
         if m:
             lab, P, sub, met, comp, _, _, d, lo, hi, _, e, dm = m.groups()
             rows.append(dict(label=lab.strip(), P=P, subset=sub, metric=met, comp=comp, mean=float(d), lo=float(lo),
-                             hi=float(hi), eq=e == 'evet', dmin=float(dm)))
+                             hi=float(hi), eq=e in ('evet', 'yes'), dmin=float(dm)))
     return rows, delta
 
 
@@ -79,7 +81,7 @@ def kind(comp):
 
 
 def describe(r):
-    """-> (veri kumesi, satir etiketi, siralama anahtari)."""
+    """-> (dataset, row label, sort key)."""
     lab = r['label']
     ds = next(d for d in DATASETS if lab.startswith(d))
     low = lab.lower()
@@ -135,7 +137,7 @@ def build(paths):
 def plot(items, delta, out, png=False):
     plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 7, 'axes.edgecolor': INK2,
                          'axes.labelcolor': INK, 'xtick.color': INK2, 'ytick.color': INK, 'pdf.fonttype': 42})
-    # y konumlari: veri kumesi basliklari icin bosluk
+    # y positions: space for the dataset headings
     ys, labels, heads, y = [], [], [], 0.0
     last = None
     for (ds, _, label), _ in items:
@@ -197,15 +199,15 @@ def plot(items, delta, out, png=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('inputs', nargs='+', help='tost pickle (.pkl) ya da tost tablosu (.log / .txt)')
+    ap.add_argument('inputs', nargs='+', help='tost pickle (.pkl) or tost table (.log / .txt)')
     ap.add_argument('--out', default='paper/figures/equivalence.pdf')
-    ap.add_argument('--png', action='store_true', help='ayrica onizleme PNG')
+    ap.add_argument('--png', action='store_true', help='also write a preview PNG')
     args = ap.parse_args()
     items, delta = build(args.inputs)
     counts = plot(items, delta, args.out, args.png)
     for k, c in counts.items():
-        print(k, dict(c), 'toplam', sum(c.values()))
-    print('satir:', len(items), '->', args.out)
+        print(k, dict(c), 'total', sum(c.values()))
+    print('rows:', len(items), '->', args.out)
 
 
 if __name__ == '__main__':

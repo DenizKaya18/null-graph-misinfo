@@ -1,26 +1,26 @@
-"""Yayilim graflarinin yapisal istatistikleri (Karn & Jensen 2025, notes/38 karsilastirmasi).
+"""Structural statistics of propagation graphs (comparison with Karn & Jensen, 2025).
 
-Soru: bizim graflarimiz da UPFD gibi sig/ego benzeri mi? Ego benzeriyse "yayilim yapisi
-katkisiz" (H3) bulgusunun aciklamasi "yapi bilgisiz" degil "yapi yok" olur ve yeniden
-baglama deneyinin tasarimi degisir.
+Question: are our graphs shallow / ego-like, as on UPFD? If they are ego-like, a finding that "propagation
+structure adds nothing" would mean "there is no structure" rather than "structure carries no information", and the
+design of the rewiring experiment changes.
 
-Graf basina (modelin gordugu, kesilmis graf uzerinde):
-  n                 dugum sayisi (kok dahil)
-  root_deg_norm     deg(kok) / (n - 1)  (Karn & Jensen'in "normalized root degree")
-  frac_depth1       kok-disi dugumlerin derinligi 1 olanlarin orani
+Per graph (on the truncated graph that the model sees):
+  n                 number of nodes (including the root)
+  root_deg_norm     deg(root) / (n - 1)  (Karn & Jensen's "normalized root degree")
+  frac_depth1       share of non-root nodes at depth 1
   max_depth, mean_depth
-  virality          yapisal viralite (Goel ve ark. 2016) = dugum ciftleri arasi ort. uzaklik;
-                    agacta kenar basina 2*s*(n-s) / (n*(n-1)) toplami, O(n)
-  frac_branch       en az bir cocugu olan kok-disi dugum orani (ara hub/dallanma)
+  virality          structural virality (Goel et al., 2016) = mean distance between node pairs;
+                    in a tree the sum over edges of 2*s*(n-s) / (n*(n-1)), O(n)
+  frac_branch       share of non-root nodes with at least one child (intermediate hubs / branching)
 
-MC-Fake'te kok SANAL (haberin kendisi); kaynak tweet'ler ve ebeveyni bulunamayan postlar
-koke bagli. Bu yuzden ayrica "kok-alti" yerine "en buyuk kaskad" (kokun en buyuk alt agaci)
-icin de ayni olculer verilir: o, UPFD'deki tek-kaynak ego-grafinin en yakin karsiligi.
+On MC-Fake the root is VIRTUAL (the article itself); source tweets and posts without a known parent are attached to
+the root. The same measures are therefore also given for the "largest cascade" (the root's largest subtree), the
+closest counterpart of a single-source ego graph on UPFD.
 
-Etiketle iliski: her olcunun fake'i ayirma AUC'si (Mann-Whitney), MIXED alt kumesinde
-(sizintisiz) ve boyut kontrollu (n'ye gore 5 esit-frekansli kova icinde ortalama AUC).
+Relation to the label: AUC of each measure for separating fake articles (Mann-Whitney), on the MIXED subset
+(no source leakage) and size-controlled (mean AUC within 5 equal-frequency bins of n).
 
-Kullanim:
+Usage:
     python -m src.data.graph_structure_stats data/processed/mcfake/graphs.pkl
 """
 
@@ -33,7 +33,7 @@ METRICS = ["n", "root_deg_norm", "frac_depth1", "max_depth", "mean_depth", "vira
 
 
 def tree_stats(n, edges):
-    """edges: (ebeveyn, cocuk) listesi, kok = 0, agac (her kok-disi dugumun tek ebeveyni)."""
+    """edges: list of (parent, child), root = 0, a tree (every non-root node has one parent)."""
     children = collections.defaultdict(list)
     for p, c in edges:
         children[p].append(c)
@@ -63,7 +63,7 @@ def tree_stats(n, edges):
 
 
 def largest_cascade(n, edges, children, size):
-    """Kokun en buyuk alt agaci -> (n', edges') yeniden numaralanmis, kok = o alt agacin koku."""
+    """The root's largest subtree -> (n', edges') renumbered, root = the root of that subtree."""
     if not children[0]:
         return 1, []
     top = max(children[0], key=lambda c: size[c])
@@ -80,7 +80,7 @@ def largest_cascade(n, edges, children, size):
 
 
 def auc(pos, neg):
-    """Mann-Whitney AUC (beraberlik 0.5), pos = fake skorlari."""
+    """Mann-Whitney AUC (ties count 0.5), pos = scores of fake items."""
     if not pos or not neg:
         return float("nan")
     allv = sorted([(v, 1) for v in pos] + [(v, 0) for v in neg])
@@ -89,7 +89,7 @@ def auc(pos, neg):
         j = i
         while j < len(allv) and allv[j][0] == allv[i][0]:
             j += 1
-        r = (i + j + 1) / 2  # 1-tabanli ortalama sira
+        r = (i + j + 1) / 2  # 1-based mean rank
         rank_sum += r * sum(1 for k in range(i, j) if allv[k][1] == 1)
         i = j
     return (rank_sum - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg))
@@ -101,15 +101,15 @@ def q(vals, p):
 
 
 def summarize(rows, title):
-    print(f"\n## {title}  (graf: {len(rows)})")
-    print(f"{'olcu':<14}{'ort':>9}{'medyan':>9}{'p10':>9}{'p90':>9}")
+    print(f"\n## {title}  (graphs: {len(rows)})")
+    print(f"{'measure':<14}{'mean':>9}{'median':>9}{'p10':>9}{'p90':>9}")
     for m in METRICS:
         vals = [r[m] for r in rows if r[m] == r[m]]
         print(f"{m:<14}{statistics.fmean(vals):>9.3f}{q(vals, .5):>9.3f}{q(vals, .1):>9.3f}{q(vals, .9):>9.3f}")
 
 
 def label_auc(rows, labels, title, bins=5):
-    print(f"\n## {title}: fake'i ayirma AUC'si (ham | n'ye gore {bins} kova icinde ort.)")
+    print(f"\n## {title}: AUC for separating fake articles (raw | mean within {bins} bins of n)")
     order = sorted(range(len(rows)), key=lambda i: rows[i]["n"])
     kova = [order[k * len(order) // bins:(k + 1) * len(order) // bins] for k in range(bins)]
     for m in METRICS:
@@ -123,7 +123,7 @@ def label_auc(rows, labels, title, bins=5):
             if p and ng:
                 within.append(auc(p, ng))
         w = statistics.fmean(within) if within else float("nan")
-        print(f"{m:<14}{raw:>8.3f} |{w:>7.3f}" + ("" if m != "n" else "   (n kova icinde ~sabit)"))
+        print(f"{m:<14}{raw:>8.3f} |{w:>7.3f}" + ("" if m != "n" else "   (n ~constant within bins)"))
 
 
 def main(path):
@@ -143,20 +143,20 @@ def main(path):
     lab = G["label"]
     is_mixed = [d in mixed for d in G["data_name"]]
     trunc = sum(1 for k in range(G["num_news"]) if G["n_posts_full"][k] > G["max_posts"])
-    print(f"MC-Fake: {G['num_news']} haber, MIXED {sum(is_mixed)}; "
-          f"{G['max_posts']} post ile kesilen: {trunc} ({trunc / G['num_news']:.1%})")
+    print(f"MC-Fake: {G['num_news']} articles, MIXED {sum(is_mixed)}; "
+          f"truncated at {G['max_posts']} posts: {trunc} ({trunc / G['num_news']:.1%})")
 
     sel = lambda rows, f: [r for r, ok in zip(rows, f) if ok]
-    summarize(full_rows, "Tam graf (sanal kok + tum postlar) - FULL")
-    summarize(casc_rows, "En buyuk kaskad (tek kaynak tweet alti agaci) - FULL")
-    for name, rows in (("Tam graf", full_rows), ("En buyuk kaskad", casc_rows)):
+    summarize(full_rows, "Full graph (virtual root + all posts) - FULL")
+    summarize(casc_rows, "Largest cascade (subtree of one source tweet) - FULL")
+    for name, rows in (("Full graph", full_rows), ("Largest cascade", casc_rows)):
         for lbl, v in (("real", 0), ("fake", 1)):
             summarize(sel(rows, [m and l == v for m, l in zip(is_mixed, lab)]), f"{name} - MIXED {lbl}")
     mlab = [l for l, m in zip(lab, is_mixed) if m]
-    label_auc(sel(full_rows, is_mixed), mlab, "Tam graf - MIXED")
-    label_auc(sel(casc_rows, is_mixed), mlab, "En buyuk kaskad - MIXED")
+    label_auc(sel(full_rows, is_mixed), mlab, "Full graph - MIXED")
+    label_auc(sel(casc_rows, is_mixed), mlab, "Largest cascade - MIXED")
 
-    print("\n## Topic bazinda (tam graf, FULL): medyan root_deg_norm / frac_depth1 / max_depth / n")
+    print("\n## Per topic (full graph, FULL): median root_deg_norm / frac_depth1 / max_depth / n")
     for t in sorted(set(G["topic"])):
         rows = [r for r, tt in zip(full_rows, G["topic"]) if tt == t]
         print(f"{t:<12}{len(rows):>7}  {q([r['root_deg_norm'] for r in rows], .5):.3f}  "

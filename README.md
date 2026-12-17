@@ -12,10 +12,33 @@ The study audits evaluation protocols on five datasets (MC-Fake, PHEME, Twitter1
 | `src/models/` | GNN experiments: GraphSAGE on MC-Fake and PHEME, language-model features on PHEME, Bi-GCN (GPU) |
 | `src/utils/` | Statistics (cluster bootstrap, TOST equivalence, null-seed comparison), absolute-value table, split export |
 | `src/figures/` | Paper figures |
+| `paper/figures/shortcuts_data.csv` | Values plotted in the shortcut figure, with the experiment each value comes from |
 | `notebooks/` | Colab notebooks that ran the experiments (00 setup; 12–20 paper experiments), with their outputs |
 | `splits/` | Train / validation / test assignment of every experiment, by original item ID ([`splits/README.md`](splits/README.md)) |
 
-Every script's docstring describes the experiment and gives its exact command line. Docstrings, comments and notebook text are in Turkish; references in them to `notes/…` point to internal working notes that are not part of this repository. Code identifiers, command lines and result tables are in English or self-explanatory.
+Every script's docstring describes the experiment and gives its exact command line. Notebook outputs are the original run logs and are left as they were printed, so some of them contain Turkish labels; the current scripts print the same tables with English labels.
+
+### Glossary of data keys
+
+A few model, subset and feature names are Turkish abbreviations. They are kept as they are because they are stored in the result pickles and in the column names of `splits/`:
+
+| Key | Meaning |
+|---|---|
+| `hepsi`, `orta`, `derin` | all threads; medium (n ≥ 10 nodes, max. depth ≥ 2); deep (n ≥ 20, max. depth ≥ 3) |
+| `z_esl`, `z_der` | time-matched subset (equal numbers of both classes in every calendar month); time-matched and deep |
+| `ze_hv`, `zd_hv` | Bi-GCN on Weibo: training and test within the time-matched pool (all / deep) |
+| `4sinif` | four-class task (non-rumour, true, false, unverified) |
+| `kenarsiz` | edgeless graph variant |
+| `statik S+Z` | static structure + time-multiset features (no structure × time features) |
+| `kaynak`, `ozet`, `ft_kaynak`, `ft_yanit` | E13 arms: source post; source + tree summary; fine-tuned on the source; fine-tuned on source + replies |
+| `zaman_mutlak` | absolute posting time (Snowflake time of the first post) |
+| `etkilesim`, `graf_meta`, `goreli_hepsi`, `hepsi+zaman` | E1 feature sets: interactions; graph metadata; all relative features; all + absolute time |
+| `kaynak_hesap_cogunlugu`, `olay_cogunlugu`, `metin_kNN`, `kullanici` | shortcut probes: source-account majority; event majority; text kNN; user neighbourhood |
+| `baslik_ayni`, `etiket_uyum`, `kapsama_*`, `gorulen`, `gorulen_pay` | E2 / E4 overlap measures: same title in training; label agreement of near duplicates; coverage by training users; share seen in training |
+| `ham`, `dengeli`, `kehanet` | E6 decision rules: raw threshold; prior-balanced threshold; oracle (true test prior) |
+| `<null>@ort` | mean over null seeds |
+| `katman0`–`katman4` | fold names of the held-out folds |
+| `tv/son` | E14: last epoch of the training curve |
 
 ## Setup
 

@@ -1,19 +1,18 @@
-"""E4: MC-Fake'te egitim-test kullanici ortusmesi + kullanici komsulugu etiket probu
-(notes/path_a_sizinti_eksenleri.md -> E4, eksen B ve G).
+"""E4: train-test user overlap on MC-Fake + user-neighbourhood label probe.
 
-Soru: 11'de transduktif Hibritin FULL LOTO'daki (P3) kazancini "kullanici komsulugu kaynagi tasiyor"
-diye acikladik (H9), ama dogrudan test etmedik. Burada egitim yok: test haberinin kullanicilarinin
-EGITIM haberlerindeki fake orani tek basina etiketi ne kadar tahmin ediyor?
+Question: an earlier transductive hybrid model gained on FULL leave-one-topic-out (P3), and we attributed this
+to "the user neighbourhood carries the source", without testing it directly. Here there is no training: how well
+does the fake share of a test article's users in the TRAINING articles predict the label on its own?
 
-  kapsama_any   en az bir kullanicisi bir egitim haberinde de gecen test haberi orani
-  kapsama_hub   ayni, ama sadece alt kumede >= 3 haberde gecen kullanicilar (11'deki kullanici dugumleri)
-  gorulen_pay   test haberinin hub kullanicilarindan egitimde gorulenlerin ortalama payi
-  komsu AUC     skor = sum_u fake_egitim(u) / sum_u n_egitim(u), u = test haberinin hub kullanicilari
-                (kapsanmayan haber -> egitim fake orani). Tum test + sadece kapsanan test haberleri.
-  komsu AUC (MIXED kaynakli test)  P1/P3'te: test kumesinin sadece MIXED kaynakli haberleri uzerinde.
-                Sinyal `Real*` kaynaklari ayirmaktan geliyorsa burada duser.
+  kapsama_any   coverage: share of test articles with at least one user who also occurs in a training article
+  kapsama_hub   same, but only users that occur in >= 3 articles of the subset (hub users)
+  gorulen_pay   mean share of a test article's hub users that were seen in training
+  neighbour AUC score = sum_u fake_train(u) / sum_u n_train(u), u = the test article's hub users
+                (an uncovered article -> training fake share). All test articles + covered test articles only.
+  neighbour AUC (MIXED-source test)  on P1/P3: only on test articles from MIXED sources.
+                If the signal comes from separating the `Real*` sources, it drops here.
 
-Kullanim:
+Usage:
     python -m src.data.mcfake_user_overlap data/processed/mcfake/graphs.pkl [--seeds 5] [--min-news 3]
 """
 
@@ -30,13 +29,13 @@ from src.data.mcfake_meta_probe import Splits
 
 
 def news_user_matrix(D):
-    """Haber x kullanici ikili CSR matris (FULL)."""
+    """Binary article x user CSR matrix (FULL)."""
     up = np.frombuffer(D.G["users_ptr"], dtype=np.int64)
     users = np.frombuffer(D.G["news_users"], dtype=np.int64)
     uid, col = np.unique(users, return_inverse=True)
     row = np.repeat(np.arange(D.n), np.diff(up))
     A = sp.csr_matrix((np.ones(len(col), dtype=np.float32), (row, col)), shape=(D.n, len(uid)))
-    A.data[:] = 1.0  # ayni haberde tekrar eden kullanici -> 1
+    A.data[:] = 1.0  # a user repeated within the same article -> 1
     A.sum_duplicates()
     A.data[:] = 1.0
     return A
@@ -49,7 +48,7 @@ def auc(y, s):
 def evaluate(D, A, hub_mask, tr, te):
     y = D.y
     A_tr, A_te = A[tr], A[te]
-    n_tr_u = np.asarray(A_tr.sum(axis=0)).ravel()            # kullanici basina egitim haberi
+    n_tr_u = np.asarray(A_tr.sum(axis=0)).ravel()            # training articles per user
     fake_tr_u = np.asarray(A_tr.T @ y[tr].astype(np.float32)).ravel()
     seen = n_tr_u > 0
     A_te_hub = A_te[:, hub_mask]
@@ -77,26 +76,26 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("graphs_pkl")
     ap.add_argument("--seeds", type=int, default=5)
-    ap.add_argument("--min-news", type=int, default=3, help="hub kullanici esigi (11: 3)")
+    ap.add_argument("--min-news", type=int, default=3, help="hub-user threshold (number of articles; default 3)")
     args = ap.parse_args()
     t0 = time.time()
     D = Splits(args.graphs_pkl)
     A = news_user_matrix(D)
-    print(f"{D.n} haber, {A.shape[1]} kullanici, {A.nnz} haber-kullanici ({time.time() - t0:.0f} sn)")
+    print(f"{D.n} articles, {A.shape[1]} users, {A.nnz} article-user pairs ({time.time() - t0:.0f} s)")
     hub = {name: np.asarray(A[sub].sum(axis=0)).ravel() >= args.min_news for name, sub in D.subsets.items()}
-    print("hub kullanici (>= %d haber): " % args.min_news + ", ".join(f"{k} {v.sum()}" for k, v in hub.items()))
+    print("hub users (>= %d articles): " % args.min_news + ", ".join(f"{k} {v.sum()}" for k, v in hub.items()))
 
     rows = []
     for spec in D.specs():
         if spec["P"] == "P5":
-            continue  # P4 ile ayni egitim; test alt ornegi kapsamayi degistirmez
+            continue  # same training as P4; subsampling the test set does not change coverage
         for seed in range(args.seeds):
             tr, _, te = D.get_split(spec, seed)
             rows.append({"P": spec["P"], "group": spec["group"], "split": spec["name"], "seed": seed,
                          **evaluate(D, A, hub[spec["subset"]], tr, te)})
 
     keys = ["kapsama_any", "kapsama_hub", "gorulen_pay", "auc", "auc_kapsanan", "auc_mixed_te"]
-    print(f"\n## Ozet (seed ortalamasi, LOTO/PSIN = split ortalamasi)\n{'':12s}" + "".join(f"{k:>14s}" for k in keys))
+    print(f"\n## Summary (mean over seeds; LOTO/PSIN = mean over splits)\n{'':12s}" + "".join(f"{k:>14s}" for k in keys))
     for P, g in (("P1", "random"), ("P2", "random"), ("P3", "loto"), ("P4", "loto"), ("P3", "psin"), ("P4", "psin")):
         sel = [r for r in rows if r["P"] == P and r["group"] == g]
         line = f"{P + ' ' + g:12s}"
@@ -108,7 +107,7 @@ def main():
             v = [S.fmean(x) for x in per_seed.values()]
             line += f"{S.fmean(v) if v else float('nan'):>10.3f}" + (f" sd{S.stdev(v):.2f}" if len(v) > 1 else "      ")
         print(line)
-    print(f"\n## LOTO fold bazinda (seed ortalamasi)\n{'':22s}{'test fake':>10s}" + "".join(f"{k:>14s}" for k in keys))
+    print(f"\n## Per LOTO fold (mean over seeds)\n{'':22s}{'test fake':>10s}" + "".join(f"{k:>14s}" for k in keys))
     for P in ("P3", "P4"):
         for split in sorted({r["split"] for r in rows if r["P"] == P and r["group"] == "loto"}):
             sel = [r for r in rows if r["P"] == P and r["split"] == split]
@@ -117,7 +116,7 @@ def main():
                 v = [r[k] for r in sel if r[k] == r[k]]
                 line += f"{S.fmean(v) if v else float('nan'):>14.3f}"
             print(line)
-    print(f"\nsure: {time.time() - t0:.0f} sn")
+    print(f"\ntime: {time.time() - t0:.0f} s")
 
 
 if __name__ == "__main__":

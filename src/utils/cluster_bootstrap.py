@@ -1,28 +1,29 @@
-"""Konu / olay bazinda guven araliklari (danisman yorumu: "confidence interval", konu uzerinden bootstrap).
+"""Confidence intervals over topics / events (bootstrap over held-out groups).
 
-Soru: LOTO (MC-Fake, 5 konu) ve LOEO (PHEME, 9 olay) ortalamalarimiz ne kadar belirsiz? Simdiye kadar
-"+/- seed std" raporladik; bu sadece egitim rastgeleligini olcuyor. Asil belirsizlik kaynagi hangi
-konularin / olaylarin elimizde oldugu: baska 5 konu secilseydi ortalama ne kadar oynardi?
+Question: how uncertain are our LOTO (MC-Fake, 5 topics) and LOEO (PHEME, 9 events) means? "+/- seed std" only
+measures training randomness. The main source of uncertainty is which topics / events we happen to have: how much
+would the mean move if 5 other topics had been chosen?
 
-Birim = test konusu / olayi (fold). Her model icin skor matrisi M [K birim x S seed] (seed'ler birimler
-arasinda ayni split tohumu, modeller arasinda eslesik).
+Unit = held-out topic / event (fold). For every model a score matrix M [K units x S seeds] (seeds share the split
+seed across units and are paired across models).
 
-  seed GA     seed ortalamalari (birimler uzerinden ortalama) uzerinde t araligi. Eski "+/- std"nin GA hali.
-  konu GA     hiyerarsik bootstrap: birimleri iadeli sec, her secilen birimde seed'leri iadeli sec, ortalama
-              al; %2.5 / %97.5 yuzdelikleri (B = 10000). K kucukken (5) yuzdelik bootstrap dar kalir,
-              bu yuzden yaninda birim ortalamalari uzerinde t araligi (df = K - 1) da veriliyor.
-  fark        A - B ayni (birim, seed) ciftleri uzerinde -> ayni iki GA (* = t GA 0i dislar, ~ = sadece
-              boot GA dislar) + kac birimde A > B +
-              birim ortalamalari uzerinde kesin isaret-cevirme (sign-flip) testi. K = 5'te en kucuk iki
-              yonlu p = 2 / 32 = 0.0625: 5 konuyla konu duzeyinde hicbir fark %5'te anlamli cikamaz.
+  seed CI     t interval over the seed means (averaged over units). The CI version of "+/- std".
+  topic CI    hierarchical bootstrap: resample units with replacement, then seeds within every resampled unit,
+              take the mean; 2.5% / 97.5% percentiles (B = 10000). With small K (5) the percentile bootstrap is
+              too narrow, so a t interval over the unit means (df = K - 1) is reported next to it.
+  difference  A - B over the same (unit, seed) pairs -> the same two CIs (* = the t CI excludes 0, ~ = only the
+              bootstrap CI excludes 0) + in how many units A > B +
+              an exact sign-flip test on the unit means. With K = 5 the smallest two-sided p = 2 / 32 = 0.0625:
+              with 5 topics no topic-level difference can be significant at 5%.
 
-Sadece numpy. Girdi bicimi: {model: {birim: dizi(S)}}; asagidaki adaptorler 08 / 09 / 11 RESULTS
-pickle'larini ve E1 / 08 Ek 2 satir listelerini bu bicime ceviriyor.
+numpy only. Input format: {model: {unit: array(S)}}; the adapters below convert result pickles and row lists to it.
+`report_all` also reads result pickles of early exploration notebooks (08 / 09 / 11) that are not part of this
+repository; the paper's intervals come from `table` / `from_rows`, called by the experiment scripts.
 
-Kullanim (yerel, E1 satirlari):
+Usage (local, E1 rows):
     python -m src.utils.cluster_bootstrap --e1_rows data/processed/mcfake/e1_meta_probe_rows.pkl
-Colab (Drive pickle'lari): python -m src.utils.cluster_bootstrap --results_dir <Drive>/results
-notebooks/12 -> "Bolum 3" bunu cagiriyor.
+Colab (Drive pickles): python -m src.utils.cluster_bootstrap --results_dir <Drive>/results
+Called from notebooks/12, section 3.
 """
 
 import argparse
@@ -32,7 +33,7 @@ import pickle
 import numpy as np
 
 B_DEFAULT = 10000
-# t_{0.975, df}; df > 30 icin 1.96'ya yakin, burada K <= 9
+# t_{0.975, df}; close to 1.96 for df > 30, here K <= 9
 T975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262,
         10: 2.228, 11: 2.201, 12: 2.179, 15: 2.131, 20: 2.086, 30: 2.042}
 
@@ -42,7 +43,7 @@ def t975(df):
 
 
 def to_matrix(per_unit, units):
-    """{birim: dizi(S)} -> [K x S]; tek degerli birimler (seed'siz trivial) S'ye genisletilir."""
+    """{unit: array(S)} -> [K x S]; single-value units (seedless trivial baselines) are broadcast to S."""
     arrs = [np.atleast_1d(np.asarray(per_unit[u], dtype=float)) for u in units]
     S = max(len(a) for a in arrs)
     return np.stack([np.full(S, a[0]) if len(a) == 1 else a for a in arrs])
@@ -57,7 +58,7 @@ def t_interval(x):
 
 
 def hier_boot(M, B=B_DEFAULT, seed=0):
-    """M [K x S] -> B adet bootstrap ortalamasi (birimler, sonra birim icinde seed'ler iadeli)."""
+    """M [K x S] -> B bootstrap means (units, then seeds within units, with replacement)."""
     rng = np.random.default_rng(seed)
     K, S = M.shape
     ui = rng.integers(0, K, (B, K))
@@ -66,7 +67,7 @@ def hier_boot(M, B=B_DEFAULT, seed=0):
 
 
 def sign_flip_p(d):
-    """Birim ortalamalari d uzerinde kesin iki yonlu isaret-cevirme testi (H0: fark 0, simetrik)."""
+    """Exact two-sided sign-flip test on the unit means d (H0: difference 0, symmetric)."""
     d = np.asarray(d, dtype=float)
     signs = np.array(list(itertools.product([1, -1], repeat=len(d))))
     null = np.abs((signs * d).mean(axis=1))
@@ -86,19 +87,19 @@ def summarize(M, B=B_DEFAULT, seed=0):
 
 
 def table(data, units, models, refs, title, B=B_DEFAULT, digits=3):
-    """data {model: {birim: dizi}} -> yazdirilmis tablo; donus {model: ozet, (model, ref): fark ozeti}."""
+    """data {model: {unit: array}} -> printed table; returns {model: summary, (model, ref): difference summary}."""
     out = {}
     f = f'.{digits}f'
     ci = lambda c: f'[{c[0]:{f}}, {c[1]:{f}}]'
     models = [m for m in models if m in data and all(u in data[m] for u in units)]
     bad = [u for u in units if any(not np.all(np.isfinite(to_matrix(data[m], [u]))) for m in models)]
-    units = [u for u in units if u not in bad]  # ornegin tek sinifli olayda AUC tanimsiz
-    print(f'\n### {title}  (K = {len(units)} birim: {", ".join(map(str, units))})'
-          + (f'  [cikarildi, NaN: {", ".join(map(str, bad))}]' if bad else ''))
+    units = [u for u in units if u not in bad]  # e.g. AUC is undefined for a single-class event
+    print(f'\n### {title}  (K = {len(units)} units: {", ".join(map(str, units))})'
+          + (f'  [removed, NaN: {", ".join(map(str, bad))}]' if bad else ''))
     if not units:
-        print('(gecerli birim yok - atlandi)')
+        print('(no valid units - skipped)')
         return out
-    print(f'{"model":24s}{"ort":>7s}{"seed GA":>19s}{"konu GA (boot)":>19s}{"konu GA (t)":>19s}   birim ortalamalari')
+    print(f'{"model":24s}{"mean":>7s}{"seed CI":>19s}{"topic CI (boot)":>19s}{"topic CI (t)":>19s}   unit means')
     for m in models:
         if m not in data or any(u not in data[m] for u in units):
             continue
@@ -108,13 +109,13 @@ def table(data, units, models, refs, title, B=B_DEFAULT, digits=3):
     for ref in refs:
         if ref not in out:
             continue
-        print(f'{"fark - " + ref:24s}{"ort":>7s}{"seed GA":>19s}{"konu GA (boot)":>19s}{"konu GA (t)":>19s} '
-              f'{"kazanc":>7s}{"p_flip":>8s}')
+        print(f'{"diff - " + ref:24s}{"mean":>7s}{"seed CI":>19s}{"topic CI (boot)":>19s}{"topic CI (t)":>19s} '
+              f'{"wins":>7s}{"p_flip":>8s}')
         for m in models:
             if m == ref or m not in out:
                 continue
             A, R = to_matrix(data[m], units), to_matrix(data[ref], units)
-            s = min(A.shape[1], R.shape[1])  # E13: ft kollari 3 seed, dondurulmus 5 -> ortak seed'ler (sirali 0..s-1)
+            s = min(A.shape[1], R.shape[1])  # E13: fine-tuned arms have 3 seeds, frozen ones 5 -> shared seeds (in order 0..s-1)
             D = A[:, :s] - R[:, :s]
             r = out[(m, ref)] = summarize(D, B)
             ex = lambda c: c[0] > 0 or c[1] < 0
@@ -124,10 +125,10 @@ def table(data, units, models, refs, title, B=B_DEFAULT, digits=3):
     return out
 
 
-# --- adaptorler -------------------------------------------------------------------------------------
+# --- adapters ----------------------------------------------------------------------------------------
 
 def from_rows(rows, select, unit_key, model_key, metric, seed_key='seed'):
-    """Satir listesi (E1, 08 Ek 2) -> ({model: {birim: dizi(seed)}}, birimler)."""
+    """Row list -> ({model: {unit: array(seed)}}, units)."""
     acc = {}
     for r in rows:
         if not select(r) or metric not in r:
@@ -139,7 +140,7 @@ def from_rows(rows, select, unit_key, model_key, metric, seed_key='seed'):
 
 
 def from_mcfake_results(R, P, group='loto', metric='f1', hybrid=False):
-    """09 / 11 RESULTS -> ({model: {konu: dizi(seed)}}, konular). 11'de P5 = P4 koşusunun '_p5' alanlari."""
+    """RESULTS of notebooks 09 / 11 -> ({model: {topic: array(seed)}}, topics). In 11, P5 = the '_p5' fields of the P4 run."""
     base = 'P4' if (hybrid and P == 'P5') else P
     keys = sorted({k for (k, _, _) in R['runs'] if k.startswith(base + '/') and
                    (k.split('/')[-1].startswith('loto:') if group == 'loto' else not k.split('/')[-1].startswith('loto:'))})
@@ -165,7 +166,7 @@ def from_mcfake_results(R, P, group='loto', metric='f1', hybrid=False):
 
 
 def from_pheme_08(R):
-    """08 RESULTS (sadece LOEO macro-F1; trivial olay basina tek deger) -> ({model: {olay: dizi}}, olaylar)."""
+    """RESULTS of notebook 08 (LOEO macro-F1 only; one trivial value per event) -> ({model: {event: array}}, events)."""
     data = {m: dict(per_event) for m, per_event in R['loeo'].items()}
     data['trivial'] = {ev: np.array([v]) for ev, v in R['trivial'].items()}
     return data, sorted(R['trivial'])
@@ -174,7 +175,7 @@ def from_pheme_08(R):
 def _load(path):
     import os
     if not os.path.exists(path):
-        print(f'\n[atlandi] {path} yok')
+        print(f'\n[skipped] {path} not found')
         return None
     with open(path, 'rb') as f:
         return pickle.load(f)
@@ -188,11 +189,11 @@ def report_e1(rows, B=B_DEFAULT):
             data, units = from_rows(rows, lambda r: r['P'] == P and r['group'] == 'loto', 'split', 'model', metric)
             data = {m: {u.replace('loto:', ''): v for u, v in d.items()} for m, d in data.items()}
             table(data, [u.replace('loto:', '') for u in units], models, ['stratified', 'news_x'],
-                  f'E1 meta veri probu - {P} LOTO {metric}', B=B)
+                  f'E1 metadata probe - {P} LOTO {metric}', B=B)
 
 
 def report_all(results_dir, B=B_DEFAULT, e1_rows=None):
-    """Drive results/ altindaki 08 / 08 Ek 2 / 09 / 11 pickle'lari -> konu / olay GA tablolari."""
+    """Pickles of notebooks 08 / 08 appendix 2 / 09 / 11 under Drive results/ -> topic / event CI tables."""
     R = _load(f'{results_dir}/09_mcfake_graph_classification.pkl')
     if R is not None:
         for P in ('P3', 'P4', 'P5'):
@@ -206,23 +207,23 @@ def report_all(results_dir, B=B_DEFAULT, e1_rows=None):
             for metric in ('f1', 'auc'):
                 data, units = from_mcfake_results(R, P, 'loto', metric, hybrid=True)
                 table(data, units, ['stratified', 'source', "b'", 'H-yapi', 'H', 'H+DECOR', 'H+ET', 'H+ET+DECOR',
-                                    'T', 'SGT'], ["b'", 'T', 'stratified'], f'11 MC-Fake hibrit {P} LOTO {metric}', B=B)
+                                    'T', 'SGT'], ["b'", 'T', 'stratified'], f'11 MC-Fake hybrid {P} LOTO {metric}', B=B)
     rows = _load(f'{results_dir}/08_ek_path_a_probes.pkl')
     R = _load(f'{results_dir}/08_graph_classification.pkl')
     if R is not None:
         data, units = from_pheme_08(R)
         models = list(R['loeo']) + ['trivial']
-        if rows is not None:  # Ek 2'nin stratified tabani: ayni LOEO split'leri, ayni seed'ler
+        if rows is not None:  # stratified baseline of appendix 2: same LOEO splits, same seeds
             strat, _ = from_rows(rows, lambda r: r['P'] == 'loeo', 'grp', 'm', 'f1_4')
             data['stratified'] = strat['stratified']
             models.append('stratified')
-        table(data, units, models, [models[0], 'stratified'], '08 PHEME LOEO 4-sinif macro-F1', B=B)
+        table(data, units, models, [models[0], 'stratified'], '08 PHEME LOEO 4-class macro-F1', B=B)
     if rows is not None:
         models = ['majority', 'stratified', 'kaynak_hesap_cogunlugu', 'zaman_mutlak', 'goreli_hepsi', 'metin_kNN']
         for metric in ('f1_4', 'f1_b', 'auc_b'):
             data, units = from_rows(rows, lambda r: r['P'] == 'loeo', 'grp', 'm', metric)
             table(data, units, [m for m in models if m in data] + [m for m in data if m not in models],
-                  ['stratified', 'goreli_hepsi'], f'08 Ek 2 PHEME LOEO probu {metric}', B=B)
+                  ['stratified', 'goreli_hepsi'], f'08 appendix 2 PHEME LOEO probe {metric}', B=B)
     if e1_rows is not None:
         rows = _load(e1_rows)
         if rows is not None:
@@ -231,8 +232,8 @@ def report_all(results_dir, B=B_DEFAULT, e1_rows=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--e1_rows', help='E1 satirlari (yerel: data/processed/mcfake/e1_meta_probe_rows.pkl)')
-    ap.add_argument('--results_dir', help="Drive results/ dizini (08 / 09 / 11 pickle'lari)")
+    ap.add_argument('--e1_rows', help='E1 rows (local: data/processed/mcfake/e1_meta_probe_rows.pkl)')
+    ap.add_argument('--results_dir', help="Drive results/ directory (pickles of notebooks 08 / 09 / 11)")
     ap.add_argument('--B', type=int, default=B_DEFAULT)
     args = ap.parse_args()
     if args.results_dir:

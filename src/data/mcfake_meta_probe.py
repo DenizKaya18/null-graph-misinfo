@@ -1,27 +1,28 @@
-"""E1: MC-Fake'te meta veri probu (notes/path_a_sizinti_eksenleri.md -> E1).
+"""E1: metadata probe on MC-Fake.
 
-Soru: Etiketi, modelin hic "icerik" gormeden, sadece meta veriden ne kadar tahmin edebiliyoruz -
-dagilim icinde (P1/P2) ve gorulmemis konu / konu+kaynakta (P3-P5)? Guide (notes/47) ve Wu & Hooi
-(notes/46) bu problari sadece dagilim icinde calistiriyor; burada 09'un split'leriyle birebir ayni
-protokollerde.
+Question: how well can the label be predicted from metadata alone, without the model seeing any "content" - in
+distribution (P1/P2) and on unseen topics / topic+source (P3-P5)? The dataset audit of Thibault et al. and Wu & Hooi
+run such probes in distribution only; here they use exactly the protocols of the MC-Fake graph-classification splits.
 
-Ozellik kumeleri (hepsi graphs.pkl'den, metin / kaynak / URL yok):
-  zaman_mutlak  ilk postun mutlak Snowflake zamani (gun). Pelrine 2021'in tweet ID probunun karsiligi.
-                Modellerimizin girdisi DEGIL (kural: sadece goreli zaman); sizinti tabani olarak.
-  etkilesim     log1p tum post sayisi + log1p omur (sn). Wu & Hooi'nin "etkilesim sayisi + zaman araligi" probu.
-  graf_meta     kesilmis grafin yapisal olculeri (graph_structure_stats.tree_stats): n, kok derecesi,
-                derinlik-1 orani, maks./ort. derinlik, viralite, dallanma orani.
-  news_x        b''nin girdisi olan 10 boyutlu yayilim ozeti (referans: ayni bilgi, MLP yerine HGB).
-  goreli_hepsi  etkilesim + graf_meta + news_x = modellerimizin gorebildigi tum metinsiz bilgi.
+Feature sets (all from graphs.pkl; no text / source / URL):
+  zaman_mutlak  absolute Snowflake time of the first post (days). The counterpart of Pelrine et al.'s tweet-ID probe.
+                NOT an input of our models (rule: relative time only); used as a leakage baseline.
+  etkilesim     (interaction) log1p total number of posts + log1p lifetime (s). Wu & Hooi's "interaction count +
+                time span" probe.
+  graf_meta     structural measures of the truncated graph (graph_structure_stats.tree_stats): n, root degree,
+                depth-1 share, max./mean depth, virality, branching share.
+  news_x        the 10-dimensional propagation summary that is the input of b' (reference: the same information,
+                HGB instead of an MLP).
+  goreli_hepsi  (all relative) etkilesim + graf_meta + news_x = all text-free information our models can see.
   hepsi+zaman   goreli_hepsi + zaman_mutlak.
 
-Prob: HistGradientBoostingClassifier (09'un sizinti probuyla ayni sinif), class_weight='balanced'
-(modellerin agirlikli CE'sinin karsiligi), varsayilan hiperparametreler, ayar yok, sadece egitim
-kumesiyle egitilir (val kullanilmiyor). Esik 0.5 -> 2-sinif macro-F1 (labels=[0,1]) + AUC.
-Trivial'lar ve split'ler 09 Bolum 4 ile birebir ayni (ayni seed'ler, ayni alt ornekleme).
+Probe: HistGradientBoostingClassifier, class_weight='balanced' (the counterpart of the models' weighted CE), default
+hyperparameters, no tuning, trained on the training set only (val unused). Threshold 0.5 -> 2-class macro-F1
+(labels=[0,1]) + AUC. Trivial baselines and splits are identical to the MC-Fake graph-classification experiments
+(same seeds, same subsampling).
 
-Kullanim (sklearn + numpy gerekir; yerel scratch venv ya da Colab):
-    python -m src.data.mcfake_meta_probe data/processed/mcfake/graphs.pkl [--seeds 5] [--out sonuc.pkl]
+Usage (requires sklearn + numpy; local or Colab):
+    python -m src.data.mcfake_meta_probe data/processed/mcfake/graphs.pkl [--seeds 5] [--out results.pkl]
 """
 
 import argparse
@@ -36,7 +37,7 @@ from src.data.graph_structure_stats import METRICS as GRAPH_METRICS, tree_stats
 from src.data.mcfake_snowflake import snowflake_to_ms
 
 TRAIN_FRAC, VAL_FRAC = 0.7, 0.15
-PSIN_SPLITS = {  # 09 ile ayni
+PSIN_SPLITS = {  # as in the MC-Fake graph-classification experiments
     "psin1": (["Politics", "Entertainment", "Syria"], ["Health", "Covid"]),
     "psin2": (["Health", "Covid"], ["Politics", "Entertainment", "Syria"]),
     "psin3": (["Politics", "Entertainment", "Health"], ["Covid", "Syria"]),
@@ -44,13 +45,13 @@ PSIN_SPLITS = {  # 09 ile ayni
 FEATURE_SETS = ["zaman_mutlak", "etkilesim", "graf_meta", "news_x", "goreli_hepsi", "hepsi+zaman"]
 TRIVIALS = ["majority", "topic", "source", "stratified"]
 
-# 09 sonuclari (ogrenmenotlarim.md -> "[Faz 7 hazirlik] 09"; LOTO ortalamasi), karsilastirma icin
+# results of b' from the MC-Fake graph-classification notebook (09, not included; LOTO mean), for comparison
 REF_BPRIME = {"P1": (0.544, 0.627), "P2": (0.553, 0.596), "P3": (0.517, 0.598),
               "P4": (0.508, 0.561), "P5": (0.527, 0.565)}
 
 
 class Splits:
-    """graphs.pkl meta verisi + 09'un split'leri ve trivial'lari (E2 / E4 de bunu kullaniyor)."""
+    """graphs.pkl metadata + the splits and trivial baselines of the MC-Fake experiments (also used by E2 / E4)."""
 
     def __init__(self, path):
         with open(path, "rb") as f:
@@ -68,7 +69,7 @@ class Splits:
         self.subsets = {"FULL": np.arange(self.n), "MIXED": np.where(is_mixed)[0]}
         assert len(self.subsets["FULL"]) == 28241 and len(self.subsets["MIXED"]) == 14528
 
-    # --- 09 Bolum 4'un birebir kopyasi (y_np -> self.y, topic_np -> self.topic) ---
+    # --- exact copy of section 4 of notebook 09 (y_np -> self.y, topic_np -> self.topic) ---
     def split_random(self, sub, seed):
         rng = np.random.default_rng(seed)
         parts = ([], [], [])
@@ -147,19 +148,19 @@ class Data(Splits):
         G = self.G
         pp, ep = G["post_ptr"], G["edge_ptr"]
         news_x = np.frombuffer(G["news_x"], dtype=np.float32).reshape(self.n, -1).astype(np.float64)
-        # dugum 0 = sanal kok; dugum 1 = zamana gore ilk post
+        # node 0 = virtual root; node 1 = first post in time
         t_first = np.array([snowflake_to_ms(G["post_id"][pp[k] + 1]) for k in range(self.n)], dtype=np.float64)
         t_first = (t_first - t_first.min()) / 86_400_000.0
         graph = np.empty((self.n, len(GRAPH_METRICS)))
         src, dst = G["edge_src"], G["edge_dst"]
         for k in range(self.n):
             st, _, _ = tree_stats(pp[k + 1] - pp[k], list(zip(src[ep[k]:ep[k + 1]], dst[ep[k]:ep[k + 1]])))
-            graph[k] = [st[m] for m in GRAPH_METRICS]  # n < 2 -> NaN; HGB NaN'i dogal isliyor
+            graph[k] = [st[m] for m in GRAPH_METRICS]  # n < 2 -> NaN; HGB handles NaN natively
         inter = np.column_stack([np.log1p(np.array(G["n_posts_full"], dtype=np.float64)), news_x[:, 6]])
         rel = np.column_stack([inter, graph, news_x])
         self.X = {"zaman_mutlak": t_first[:, None], "etkilesim": inter, "graf_meta": graph, "news_x": news_x,
                   "goreli_hepsi": rel, "hepsi+zaman": np.column_stack([rel, t_first])}
-        print(f"veri: {self.n} haber, ozellikler hazir ({time.time() - t0:.0f} sn)")
+        print(f"data: {self.n} articles, features ready ({time.time() - t0:.0f} s)")
 
 
 def scores(true, pred, score):
@@ -188,7 +189,7 @@ def run(D, n_seeds):
             for fs in FEATURE_SETS:
                 (f1, auc), pf = probe(D.X[fs], D.y, tr, te, seed)
                 rows.append({**base, "model": fs, "f1": f1, "auc": auc, "pred_fake": pf})
-        print(f"  {spec['P']}/{spec['name']:16s} tamam ({time.time() - t0:.0f} sn)")
+        print(f"  {spec['P']}/{spec['name']:16s} done ({time.time() - t0:.0f} s)")
     return rows
 
 
@@ -197,7 +198,7 @@ def report(rows):
     import statistics as S
 
     def agg(P, group, model, key):
-        """Seed basina split ortalamasi -> (seed ortalamasi, seed std)."""
+        """Mean over splits per seed -> (mean over seeds, seed std)."""
         per_seed = collections.defaultdict(list)
         for r in rows:
             if r["P"] == P and r["group"] == group and r["model"] == model:
@@ -209,8 +210,8 @@ def report(rows):
     plan = [("P1", "random"), ("P2", "random"), ("P3", "loto"), ("P4", "loto"), ("P5", "loto"),
             ("P3", "psin"), ("P4", "psin"), ("P5", "psin")]
     for key, title in (("f1", "macro-F1"), ("auc", "AUC")):
-        print(f"\n## {title} (seed ortalamasi; LOTO/PSIN = split ortalamasi)")
-        print(f"{'':10s}" + "".join(f"{m:>13s}" for m in models) + f"{'b_(09)':>9s}")
+        print(f"\n## {title} (mean over seeds; LOTO/PSIN = mean over splits)")
+        print(f"{'':10s}" + "".join(f"{m:>13s}" for m in models) + f"{'b_(ref)':>9s}")
         for P, g in plan:
             line = f"{P + ' ' + g:10s}"
             for m in models:
@@ -218,7 +219,7 @@ def report(rows):
             ref = REF_BPRIME[P][0 if key == "f1" else 1] if g in ("random", "loto") else float("nan")
             print(line + f"{ref:>9.3f}")
 
-    print("\n## Prob - stratified (macro-F1) ve AUC - 0.5; * = |ort| > 2 x seed std (paired)")
+    print("\n## Probe - stratified (macro-F1) and AUC - 0.5; * = |mean| > 2 x seed std (paired)")
     print(f"{'':10s}" + "".join(f"{m:>16s}" for m in FEATURE_SETS))
     for P, g in plan:
         _, _, strat = agg(P, g, "stratified", "f1")
@@ -234,7 +235,7 @@ def report(rows):
         print(line_f)
         print(line_a)
 
-    print("\n## LOTO fold bazinda (seed ortalamasi): test fake% | tahmin fake% | F1 / AUC  (goreli_hepsi, zaman_mutlak)")
+    print("\n## Per LOTO fold (mean over seeds): test fake% | predicted fake% | F1 / AUC  (goreli_hepsi, zaman_mutlak)")
     for P in ("P3", "P4", "P5"):
         print(f"{P}:")
         for split in sorted({r["split"] for r in rows if r["P"] == P and r["group"] == "loto"}):
@@ -242,8 +243,8 @@ def report(rows):
             gr, tm = sel("goreli_hepsi"), sel("zaman_mutlak")
             st = sel("stratified")
             print(f"  {split:20s} {S.fmean(r['test_fake'] for r in gr):6.1%} | {S.fmean(r['pred_fake'] for r in gr):6.1%}"
-                  f" | goreli {S.fmean(r['f1'] for r in gr):.3f} / {S.fmean(r['auc'] for r in gr):.3f}"
-                  f" | zaman {S.fmean(r['f1'] for r in tm):.3f} / {S.fmean(r['auc'] for r in tm):.3f}"
+                  f" | relative {S.fmean(r['f1'] for r in gr):.3f} / {S.fmean(r['auc'] for r in gr):.3f}"
+                  f" | time {S.fmean(r['f1'] for r in tm):.3f} / {S.fmean(r['auc'] for r in tm):.3f}"
                   f" | strat F1 {S.fmean(r['f1'] for r in st):.3f}")
 
 
@@ -251,7 +252,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("graphs_pkl")
     ap.add_argument("--seeds", type=int, default=5)
-    ap.add_argument("--out", default=None, help="ham sonuc satirlari (pickle)")
+    ap.add_argument("--out", default=None, help="raw result rows (pickle)")
     args = ap.parse_args()
     D = Data(args.graphs_pkl)
     rows = run(D, args.seeds)

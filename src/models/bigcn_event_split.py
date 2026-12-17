@@ -1,50 +1,52 @@
-"""E12: BiGCN (Bian ve ark. 2020) + 08'in b modeli Twitter15 / Twitter16 / Weibo'da - literatur protokolu (rastgele
-5 katli CV) ile olay-ayrik / iddia-ayrik / zaman-eslesik split'ler ve null graflar (notes/path_a_sizinti_eksenleri.md
--> E12; konferans makalesinin ana tablosu adayi: "literaturun yapi kazanci olay-ayrik split'te ve null grafta kaliyor mu?").
+"""E12: Bi-GCN (Bian et al., 2020) + the PHEME GNN b on Twitter15 / Twitter16 / Weibo - the literature protocol
+(random 5-fold CV) versus event-disjoint / claim-disjoint / time-matched splits and null graphs ("does the structural
+gain reported in the literature survive event-disjoint splits and null graphs?").
 
-Agaclar ve dugum ozellikleri BiGCN reposundan (literaturle ayni girdi): data/Twitter15/data.TD_RvNN.vol_5000.txt
-(Twitter15 + Twitter16 birlesik, 3098 olay; satir = olay, ebeveyn indeksi, dugum indeksi, maks. derece, maks. uzunluk,
-5000 kelimelik TF vektoru 'kelime:sayi') ve data/Weibo/weibotree.txt(.zip) (olay, ebeveyn, dugum, vektor; 4659 olay).
-Bu RvNN agaclari ham agaclardan kucuk (Twitter15 medyan 28 dugum) ve ZAMAN TASIMIYOR. Dugum sirasi: kokten sinirdaki
-en kucuk indeks (Twitter'da 16541 kenarda ebeveyn indeksi cocuktan buyuk); --max-nodes (Weibo 500) bu siradaki ilk
-N dugumu tutar (Weibo'da indeks zaten topolojik -> ilk 500 gonderi). Weibo vektorleri tam sozlukle (~472 bin kelime)
--> --vocab: dugum frekansina gore en sik 5000 kelime. weibotree'deki 138 olay BiGCN etiket dosyasinda da yok; rumdect ile
-eslesen 4521 olay kullaniliyor (BiGCN'in etiket x agac kesisimi 4527).
+Trees and node features come from the Bi-GCN repository (the same input as the literature):
+data/Twitter15/data.TD_RvNN.vol_5000.txt (Twitter15 + Twitter16 combined, 3098 events; row = event, parent index, node
+index, max. degree, max. length, 5000-word TF vector 'word:count') and data/Weibo/weibotree.txt(.zip) (event, parent,
+node, vector; 4659 events). These RvNN trees are smaller than the raw trees (Twitter15 median 28 nodes) and carry NO
+TIME. Node order: from the root, the smallest index on the frontier (on Twitter 16541 edges have a parent index larger
+than the child's); --max-nodes (Weibo 500) keeps the first N nodes in this order (on Weibo the indices are already
+topological -> the first 500 posts). Weibo vectors use the full vocabulary (~472k words) -> --vocab: the 5000 most
+frequent words by node frequency. 138 events of weibotree are also missing from the Bi-GCN label file; the 4521 events
+that match rumdect are used (Bi-GCN's label x tree intersection is 4527).
 
-Etiketler, alt kumeler, katmanlar ve meta E10 / E11'in build'inden (ham agaclar): alt kumeler hepsi / orta / derin
-(ham agacta n ve maks. derinlik; Weibo'da + z_esl / z_der), 'loeo' katmanlari = Twitter'da BiGCN olay ID'leri
-(balanced_folds), Weibo'da iddia kumeleri (kaynak metni karakter TF-IDF cos >= 0.5). meta = E10 / E11'in meta'si
-(news_x karsiligi). Gorev: Twitter 4sinif (literatur), Weibo rumour.
+Labels, subsets, folds and meta come from the E10 / E11 builds (raw trees): subsets hepsi / orta / derin (all / medium /
+deep; n and max. depth in the raw tree; on Weibo also z_esl / z_der), 'loeo' folds = Bi-GCN event IDs on Twitter
+(balanced_folds), claim clusters on Weibo (source text character TF-IDF cos >= 0.5). meta = the meta features of
+E10 / E11 (the news_x counterpart). Task: Twitter 4sinif (four-class, as in the literature), Weibo rumour.
 
-Graf varyantlari (null_seed sabit):
-  emp       BiGCN agaci
-  dp        DP-Null: dugum sirasi + cikis dereceleri sabit, ebeveyn onceki dugumlerden yeniden secilir
-  perm      TS-Null karsiligi (agacta zaman yok): topoloji sabit, kok-disi dugumlerin metin vektorleri agac icinde
-            karistirilir (yapi x icerik hizasi bozulur)
-  kenarsiz  kenar yok (BiGCN'de yalniz oz-dongu -> dugum MLP'si + kok ozelligi + ortalama havuz)
-Modeller:
-  bigcn_<v>  BiGCN birebir: TD ve BU dallari, 2x GCNConv(5000 -> 64 -> 64), kok ozelligi pekistirme (2. katmana kokun
-             ham vektoru, havuza kokun 1. katman ciktisi), ortalama havuz, Linear(256 -> k); egitimde kenar
-             dusurme 0.2 (TD / BU bagimsiz), dropout 0.5, Adam lr 5e-4 (BU katmanlari lr / 5), wd 1e-4, batch 128.
-             Fark: BiGCN erken durdurmayi TEST kumesinde yapiyor; burada egitimden ayrilan dogrulama kumesi.
-  b_<v>      08'in b'si: 2x SAGEConv(64) (dugum = metin vektoru + kaynak bayragi + log derinlik) -> mean+max havuz ->
-             meta ile concat; agirlikli CE, Adam lr 2e-3, wd 5e-4
-  b'         meta MLP (yapi ve metin yok)
-Hepsinde batch 128, en fazla --epochs; erken durdurma BiGCN'deki gibi skor = (acc + macro-F1) / 2 ile, patience 10
-(BiGCN bunu test kumesinde yapiyor, burada dogrulamada); en iyi epoch'un agirliklari.
+Graph variants (fixed null_seed):
+  emp       the Bi-GCN tree
+  dp        DP-Null: node order + out-degrees fixed, parents re-drawn from earlier nodes
+  perm      the TS-Null counterpart (the trees have no time): fixed topology, text vectors of non-root nodes shuffled
+            within the tree (breaks the structure x content alignment)
+  kenarsiz  (edgeless) no edges (in Bi-GCN only self-loops -> node MLP + root feature + mean pooling)
+Models:
+  bigcn_<v>  Bi-GCN as published: TD and BU branches, 2x GCNConv(5000 -> 64 -> 64), root feature enhancement (the root's
+             raw vector into the 2nd layer, the root's 1st-layer output into the pooling), mean pooling,
+             Linear(256 -> k); edge dropping 0.2 during training (TD / BU independent), dropout 0.5, Adam lr 5e-4
+             (BU layers lr / 5), wd 1e-4, batch 128. Difference: Bi-GCN early-stops on the TEST set; here on a
+             validation set held out from training.
+  b_<v>      the PHEME b: 2x SAGEConv(64) (node = text vector + source flag + log depth) -> mean+max pooling ->
+             concat with meta; weighted CE, Adam lr 2e-3, wd 5e-4
+  b'         meta MLP (no structure and no text)
+All with batch 128, at most --epochs; early stopping as in Bi-GCN with score = (acc + macro-F1) / 2, patience 10
+(Bi-GCN does this on the test set, here on validation); weights of the best epoch.
 
-Protokoller (havuz icinde; Weibo'da havuz hepsi + z_esl):
-  random  her seed'de etikete gore tabakali 5 katman (BiGCN load5foldDataT), dogrulama = egitimin %15'i (tabakali)
-  loeo    sabit olay / iddia katmanlari, dogrulama = egitimdeki olaylarin / iddia kumelerinin ~%15'i (grup-ayrik)
-Satirlar {stage 'gnn', task, subset, P, grp, seed, model, acc, f1, auc, ver_f1, n_te}; auc = rumour AUC
-(4sinif'ta 1 - p(non-rumour)), ver_f1 = rumour'larda veracity macro-F1 (4sinif ciktisinin 1..3 sutunlari). z_esl
-havuzunda subset adlari ze_hv / zd_hv. Rapor src.models.pheme_deep_threads.report.
+Protocols (within a pool; on Weibo the pools are hepsi + z_esl):
+  random  for every seed 5 folds stratified by label (Bi-GCN load5foldDataT), validation = 15% of training (stratified)
+  loeo    fixed event / claim folds, validation = ~15% of the events / claim clusters in training (group-disjoint)
+Rows {stage 'gnn', task, subset, P, grp, seed, model, acc, f1, auc, ver_f1, n_te}; auc = rumour AUC
+(for 4sinif 1 - p(non-rumour)), ver_f1 = veracity macro-F1 on rumours (columns 1..3 of the 4sinif output). In the z_esl
+pool the subset names are ze_hv / zd_hv. Report: src.models.pheme_deep_threads.report.
 
-Kullanim:
-    # 1) hazirlik (yerel, CPU; ham veri + BiGCN dosyalari -> onbellek)
+Usage:
+    # 1) preparation (local, CPU; raw data + Bi-GCN files -> cache)
     python -m src.models.bigcn_event_split prep --dataset twitter15 --out data/processed/e12/t15.pkl
     python -m src.models.bigcn_event_split prep --dataset weibo --out data/processed/e12/weibo.pkl
-    # 2) egitim (Colab GPU; devam ettirilebilir)
+    # 2) training (Colab GPU; resumable)
     python -m src.models.bigcn_event_split train data/processed/e12/t15.pkl --out results/15_t15.pkl [--seeds 3]
         [--models ...] [--pools hepsi z_esl] [--protocols random loeo] [--epochs 200] [--smoke N]
     python -m src.models.pheme_deep_threads --report results/15_t15.pkl
@@ -67,7 +69,7 @@ from src.data.mcfake_null_models import dp_null
 from src.models.pheme_deep_threads import MIN_TEST, auc_bin, depth_of, f1m
 
 VARIANTS = ['emp', 'kenarsiz', 'dp', 'perm']
-# Oncelik sirasi: kosu yarida kalirsa once en cok soru cevaplayanlar biter
+# priority order: if a run is interrupted, the most informative models are finished first
 MODELS = ['bigcn_emp', 'bigcn_kenarsiz', "b'", 'bigcn_dp', 'bigcn_perm', 'b_emp', 'b_kenarsiz', 'b_dp', 'b_perm']
 PAIRS = [('bigcn_emp', 'bigcn_kenarsiz'), ('bigcn_emp', 'bigcn_dp'), ('bigcn_emp', 'bigcn_perm'), ('bigcn_emp', "b'"),
          ('b_emp', "b'"), ('b_emp', 'b_kenarsiz'), ('b_emp', 'b_dp'), ('b_emp', 'b_perm')]
@@ -78,10 +80,10 @@ DEFAULTS = {'twitter15': ('data/raw/bigcn/Twitter15/data.TD_RvNN.vol_5000.txt', 
             'weibo': ('data/raw/bigcn/Weibo/weibotree.txt.zip', 500)}
 
 
-# --- hazirlik --------------------------------------------------------------------------------------------------
+# --- preparation -----------------------------------------------------------------------------------------------
 
 def bigcn_tree(rows, max_nodes=0):
-    """Bir olayin satirlari ('ebeveyn\\tdugum\\t...\\tvektor') -> (parent [n], sutunlar, degerler, satir ptr, ist.)."""
+    """Rows of one event ('parent\\tnode\\t...\\tvector') -> (parent [n], columns, values, row ptr, stats)."""
     st = collections.Counter()
     par, vec = {}, {}
     for r in rows:
@@ -96,7 +98,7 @@ def bigcn_tree(rows, max_nodes=0):
         if p is not None:
             children[p].append(c)
     order, seen, heap = [], set(), [root]
-    while heap:  # kokten sinirdaki en kucuk indeks
+    while heap:  # from the root, the smallest index on the frontier
         u = heapq.heappop(heap)
         if u in seen:
             continue
@@ -104,7 +106,7 @@ def bigcn_tree(rows, max_nodes=0):
         order.append(u)
         for c in children[u]:
             heapq.heappush(heap, c)
-    rest = sorted(c for c in par if c not in seen)  # ebeveyni agacta olmayan -> koke
+    rest = sorted(c for c in par if c not in seen)  # parent not in the tree -> attach to the root
     st['unreachable_to_root'] += len(rest)
     order += rest
     if max_nodes and len(order) > max_nodes:
@@ -128,7 +130,7 @@ def bigcn_tree(rows, max_nodes=0):
 
 
 def read_bigcn(path, keep, max_nodes=0):
-    """BiGCN agac dosyasi (.txt ya da tek dosyali .zip; satirlar olaya gore ardisik) -> {olay: bigcn_tree}."""
+    """Bi-GCN tree file (.txt or single-file .zip; rows contiguous per event) -> {event: bigcn_tree}."""
     if path.endswith('.zip'):
         z = zipfile.ZipFile(path)
         f = io.TextIOWrapper(z.open(z.namelist()[0]), encoding='utf8')
@@ -141,7 +143,7 @@ def read_bigcn(path, keep, max_nodes=0):
             if eid != cur:
                 if cur in keep:
                     out[cur] = bigcn_tree(rows, max_nodes)
-                assert eid not in done, f'{eid}: satirlar ardisik degil'
+                assert eid not in done, f'{eid}: rows are not contiguous'
                 done.add(eid)
                 cur, rows = eid, []
             if eid in keep:
@@ -161,7 +163,7 @@ def prep(args):
         from src.data.weibo_probe import build
         T = build(args.raw or 'data/raw/weibo/rumdect.zip', 0, 0.5, args.max_events)
         comp = claim_components(T['TF'], 0.5)
-        assert (balanced_folds(comp)[0] == T['event']).all(), "iddia katmanlari E11'den farkli"
+        assert (balanced_folds(comp)[0] == T['event']).all(), "claim folds differ from E11"
         task, group = 'rumour', comp
     else:
         from src.data.twitter1516_probe import build
@@ -169,7 +171,7 @@ def prep(args):
         ev = f'data/raw/twitter1516/{args.dataset.capitalize()}_label_All.txt'
         T = build(root, args.dataset, 0, 0.5, ev)
         task, group = '4sinif', T['ev_id']
-    print(f'E10 / E11 build tamam ({time.time() - t0:.0f} sn)', flush=True)
+    print(f'E10 / E11 build done ({time.time() - t0:.0f} s)', flush=True)
     trees = read_bigcn(vol, set(T['ids']), max_nodes)
     keep = np.array([k for k, i in enumerate(T['ids']) if i in trees])
     ids = [T['ids'][k] for k in keep]
@@ -187,16 +189,16 @@ def prep(args):
     node_ptr = np.concatenate([trees[i][3][:-1] + rowptr[k] for k, i in enumerate(ids)] + [[rowptr[-1]]])
     cols, vals = np.concatenate(cols), np.concatenate(vals)
     X = sp.csr_matrix((vals, cols, node_ptr), shape=(ptr[-1], int(cols.max()) + 1))
-    if X.shape[1] > args.vocab:  # Weibo vektorleri tam sozlukle (~472 bin): dugum frekansina gore en sik --vocab kelime
+    if X.shape[1] > args.vocab:  # Weibo vectors use the full vocabulary (~472k): the --vocab most frequent words by node frequency
         df = np.bincount(X.indices, minlength=X.shape[1])
         top = np.sort(np.argsort(-df, kind='stable')[:args.vocab])
         st['vocab_dropped_nnz'] = int(X.nnz - df[top].sum())
         X = X[:, top].tocsr()
     y = T['y4'][keep]
-    if args.dataset == 'weibo':  # BiGCN etiket dosyasi ile ham veri (rumdect Weibo.txt) ayni mi?
+    if args.dataset == 'weibo':  # do the Bi-GCN label file and the raw data (rumdect Weibo.txt) agree?
         with open(os.path.join(os.path.dirname(vol), 'weibo_id_label.txt')) as f:
             lab = dict(line.split() for line in f)
-        assert all(int(lab[i]) == y[k] for k, i in enumerate(ids)), 'Weibo etiketleri uyusmuyor'
+        assert all(int(lab[i]) == y[k] for k, i in enumerate(ids)), 'Weibo labels do not match'
     pos = -np.ones(len(T['ids']), dtype=np.int64)
     pos[keep] = np.arange(len(keep))
     C = {'dataset': args.dataset, 'task': task, 'k': 4 if task == '4sinif' else 2, 'ids': ids, 'y': y,
@@ -205,23 +207,23 @@ def prep(args):
          'X': X, 'ptr': np.array(ptr), 'parent': np.concatenate(parents), 'stats': st, 'max_nodes': max_nodes}
     n_nodes = np.array(n_nodes)
     buf = io.StringIO()
-    print(f'{args.dataset}: {len(ids)} / {len(T["ids"])} olay BiGCN dosyasinda | {X.shape[0]} dugum, sozluk {X.shape[1]}, '
-          f'nnz {X.nnz} | dugum medyani {np.median(n_nodes):.0f}, maks. {n_nodes.max()} | ' + ', '.join(f'{k} {v}' for k, v in sorted(st.items())),
+    print(f'{args.dataset}: {len(ids)} / {len(T["ids"])} events in the Bi-GCN file | {X.shape[0]} nodes, vocabulary {X.shape[1]}, '
+          f'nnz {X.nnz} | median nodes {np.median(n_nodes):.0f}, max. {n_nodes.max()} | ' + ', '.join(f'{k} {v}' for k, v in sorted(st.items())),
           file=buf)
-    print(f'etiket: {np.bincount(y).tolist()} | gorev {task}', file=buf)
-    print('alt kumeler (ham agac): ' + ', '.join(f'{s} {len(v)}' for s, v in C['subsets'].items()), file=buf)
+    print(f'labels: {np.bincount(y).tolist()} | task {task}', file=buf)
+    print('subsets (raw tree): ' + ', '.join(f'{s} {len(v)}' for s, v in C['subsets'].items()), file=buf)
     for f in sorted(set(C['fold'])):
         m = C['fold'] == f
-        print(f'  {f}: n {m.sum()} | grup {len(set(C["group"][m]))} | etiket {np.bincount(y[m], minlength=C["k"]).tolist()}', file=buf)
+        print(f'  {f}: n {m.sum()} | groups {len(set(C["group"][m]))} | labels {np.bincount(y[m], minlength=C["k"]).tolist()}', file=buf)
     C['describe'] = buf.getvalue()
     print(C['describe'])
     os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
     with open(args.out, 'wb') as f:
         pickle.dump(C, f, protocol=4)
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.out} ({os.path.getsize(args.out) / 2 ** 20:.0f} MB)')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.out} ({os.path.getsize(args.out) / 2 ** 20:.0f} MB)')
 
 
-# --- split'ler ----------------------------------------------------------------------------------------------------
+# --- splits ------------------------------------------------------------------------------------------------------
 
 def stratified_val(trva, y, rng, frac=0.15):
     va = []
@@ -253,7 +255,7 @@ def specs(C, pools, protocols, seeds):
         pidx = np.arange(len(y)) if pool == 'hepsi' else np.sort(C['subsets'][pool])
         for seed in seeds:
             rng = np.random.default_rng(seed)
-            if 'random' in protocols:  # BiGCN load5foldDataT: her sinif karistirilip 5'e bolunur
+            if 'random' in protocols:  # Bi-GCN load5foldDataT: every class is shuffled and split into 5
                 fold = np.zeros(len(y), dtype=np.int64)
                 for c in np.unique(y[pidx]):
                     ii = pidx[y[pidx] == c].copy()
@@ -277,7 +279,7 @@ def eval_subsets(C, pool, te):
     return {'ze_hv': te, 'zd_hv': np.intersect1d(te, C['subsets'].get('z_der', []))}
 
 
-# --- graflar ve batch'ler -----------------------------------------------------------------------------------------
+# --- graphs and batches ------------------------------------------------------------------------------------------
 
 def ranges(starts, lens):
     off = np.concatenate([[0], np.cumsum(lens)[:-1]])
@@ -285,7 +287,7 @@ def ranges(starts, lens):
 
 
 class Graphs:
-    """Bir graf varyanti: global kenarlar (cocuk, ebeveyn), satir permutasyonu (perm), derinlik."""
+    """One graph variant: global edges (child, parent), row permutation (perm), depth."""
 
     def __init__(self, C, variant, null_seed=0):
         rng = np.random.default_rng(null_seed)
@@ -330,12 +332,12 @@ class Graphs:
              'batch': t(gid), 'root': t(off), 'n': int(n.sum()), 'g': len(gs), 'y': t(self.C['y'][gs]),
              'meta': t(self.C['meta'][gs], torch.float),
              'extra': t(np.column_stack([np.isin(np.arange(n.sum()), off), np.log1p(self.depth[node])]), torch.float)}
-        if root_rows:  # BiGCN: her dugume kendi agacinin kokunun ham vektoru
+        if root_rows:  # Bi-GCN: every node gets the raw vector of its tree's root
             B['Xr'] = sparse(self.C['X'][self.ptr[gs][gid]])
         return B
 
 
-# --- modeller -----------------------------------------------------------------------------------------------------
+# --- models ------------------------------------------------------------------------------------------------------
 
 def build_models(din, gx_dim, k):
     import torch
@@ -343,7 +345,7 @@ def build_models(din, gx_dim, k):
     from torch import nn
 
     def gcn_prop(h, src, dst, n):
-        # PyG GCNConv (add_self_loops, normalize): deg = hedef derecesi + 1, norm = d^-1/2[kaynak] d^-1/2[hedef]
+        # PyG GCNConv (add_self_loops, normalize): deg = in-degree of the target + 1, norm = d^-1/2[source] d^-1/2[target]
         deg = torch.ones(n, device=h.device).index_add_(0, dst, torch.ones(len(dst), device=h.device))
         dis = deg.pow(-0.5)
         out = h * (dis * dis)[:, None]
@@ -359,7 +361,7 @@ def build_models(din, gx_dim, k):
         return nn.Parameter(w)
 
     class Branch(nn.Module):
-        """BiGCN'in TDrumorGCN / BUrumorGCN'i (kenar yonu disaridan)."""
+        """Bi-GCN's TDrumorGCN / BUrumorGCN (edge direction given from outside)."""
 
         def __init__(self, hid=64, out=64):
             super().__init__()
@@ -372,7 +374,7 @@ def build_models(din, gx_dim, k):
             h1 = gcn_prop(torch.sparse.mm(B['X'], self.W1), src, dst, n) + self.b1
             a = F.dropout(F.relu(h1), training=self.training)
             xr = B['Xr']
-            if self.training:  # dropout(cat(h, kok ham)) -> ham kisim seyrek, degerlere ayni dropout
+            if self.training:  # dropout(cat(h, raw root)) -> the raw part is sparse, the same dropout on its values
                 v = xr.values()
                 xr = torch.sparse_coo_tensor(xr.indices(), v * (torch.rand_like(v) >= 0.5) * 2.0, xr.shape)
             z = a @ self.W2[:self.hid] + torch.sparse.mm(xr, self.W2[self.hid:])
@@ -393,7 +395,7 @@ def build_models(din, gx_dim, k):
             return self.fc(torch.cat([self.TD(B, p[m1], c[m1]), self.BU(B, c[m2], p[m2])], 1))
 
     class SAGE(nn.Module):
-        """PyG SAGEConv (mean): lin_l(ort. komsu) + lin_r(x); seyrek girdi icin lineer once uygulanir."""
+        """PyG SAGEConv (mean): lin_l(mean neighbour) + lin_r(x); for sparse input the linear map is applied first."""
 
         def __init__(self, d, hid, sparse_in):
             super().__init__()
@@ -414,7 +416,7 @@ def build_models(din, gx_dim, k):
             return agg / deg.clamp(min=1)[:, None] + self.l.bias + self.lin(self.r, x)
 
     class B08(nn.Module):
-        """08'in ThreadGraphClassifier'i: 2x SAGEConv(64) -> mean+max -> meta concat -> Linear -> Linear."""
+        """The PHEME ThreadGraphClassifier: 2x SAGEConv(64) -> mean+max -> concat meta -> Linear -> Linear."""
 
         def __init__(self, hid=64, dropout=0.3):
             super().__init__()
@@ -432,7 +434,7 @@ def build_models(din, gx_dim, k):
             return self.lin(F.dropout(F.relu(self.hidden(g)), self.dropout, self.training))
 
     class MLP(nn.Module):
-        """08'in MLPBaseline'i (b')."""
+        """The PHEME MLPBaseline (b')."""
 
         def __init__(self, hid=64, dropout=0.3):
             super().__init__()
@@ -445,7 +447,7 @@ def build_models(din, gx_dim, k):
     return {'bigcn': BiGCN, 'b': B08, "b'": MLP}
 
 
-# --- egitim -------------------------------------------------------------------------------------------------------
+# --- training -----------------------------------------------------------------------------------------------------
 
 def train_eval(model_name, G, C, tr, va, te, seed, args, device, M):
     import torch
@@ -476,7 +478,7 @@ def train_eval(model_name, G, C, tr, va, te, seed, args, device, M):
         with torch.no_grad():
             return torch.cat([model(B) for B in batches])
 
-    # BiGCN EarlyStopping (orijinal kod): TEST kaybi, patience 10 -> burada (acc + macro-F1) / 2, dogrulamada (bkz. bigcn_orig_es)
+    # Bi-GCN EarlyStopping (original code): TEST loss, patience 10 -> here (acc + macro-F1) / 2 on validation (see bigcn_orig_es)
     best, best_state, wait, ep = -1.0, None, 0, 0
     yv = C['y'][va]
     for ep in range(args.epochs):
@@ -501,7 +503,7 @@ def train_eval(model_name, G, C, tr, va, te, seed, args, device, M):
 def load_cache(path, smoke=0):
     with open(path, 'rb') as f:
         C = pickle.load(f)
-    if smoke:  # hizli deneme: rastgele N olay
+    if smoke:  # quick test: N random events
         keep = np.sort(np.random.default_rng(0).choice(len(C['y']), smoke, replace=False))
         rows = ranges(C['ptr'][keep], np.diff(C['ptr'])[keep])
         pos = -np.ones(len(C['y']), dtype=np.int64)
@@ -526,8 +528,8 @@ def train(args):
     if os.path.exists(args.out):
         with open(args.out, 'rb') as f:
             R = pickle.load(f)
-        assert R['config'] == config, f"{args.out} farkli ayarla kaydedilmis: {R['config']} != {config}"
-        print(f"onceki sonuclar: {len(R['done'])} kosu")
+        assert R['config'] == config, f"{args.out} was saved with different settings: {R['config']} != {config}"
+        print(f"previous results: {len(R['done'])} runs")
     else:
         R = {'config': config, 'rows': [], 'done': set()}
     R.update(describe=C['describe'], gnn_models=MODELS, gnn_pairs=PAIRS, gnn_keys=KEYS,
@@ -542,9 +544,9 @@ def train(args):
     M = build_models(C['X'].shape[1], C['meta'].shape[1], k)
     graphs = {}
     S = list(specs(C, pools, args.protocols, range(args.seeds)))
-    print(f'E12: device {device} | {len(S)} split x {len(args.models)} model | havuzlar {pools}', flush=True)
+    print(f'E12: device {device} | {len(S)} splits x {len(args.models)} models | pools {pools}', flush=True)
     y = C['y']
-    for model_name in args.models:  # model dongusu disarida: yarida kalan kosuda oncelikli modeller tamam
+    for model_name in args.models:  # model loop outermost: an interrupted run has the priority models done
         v = 'emp' if model_name == "b'" else model_name.split('_', 1)[1]
         if v not in graphs:
             graphs[v] = Graphs(C, v, args.null_seed)
@@ -573,9 +575,9 @@ def train(args):
             R['done'].add(key)
             save()
             print(f'  [{model_name:14s} {pool}/{P}/{grp:8s} s{seed}] ' + ' | '.join(msg[:3])
-                  + f' ({eps} ep, {time.time() - t1:.0f} sn) | toplam {(time.time() - t0) / 60:.0f} dk', flush=True)
+                  + f' ({eps} ep, {time.time() - t1:.0f} s) | total {(time.time() - t0) / 60:.0f} min', flush=True)
     save()
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.out}')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.out}')
     from src.models.pheme_deep_threads import report
     report(R, args.B)
 
@@ -583,15 +585,15 @@ def train(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
-    p = sub.add_parser('prep', help='ham veri + BiGCN dosyalari -> onbellek (yerel, CPU)')
+    p = sub.add_parser('prep', help='raw data + Bi-GCN files -> cache (local, CPU)')
     p.add_argument('--dataset', required=True, choices=list(DEFAULTS))
     p.add_argument('--out', required=True)
-    p.add_argument('--bigcn', help='BiGCN agac dosyasi (varsayilan data/raw/bigcn/...)')
-    p.add_argument('--raw', help='Twitter: rumor_detection_acl2017 dizini | Weibo: rumdect.zip')
-    p.add_argument('--max-nodes', type=int, help='agac basina en fazla dugum (varsayilan Weibo 500, Twitter sinirsiz)')
-    p.add_argument('--max-events', type=int, default=0, help='Weibo hizli deneme: rastgele N olay')
-    p.add_argument('--vocab', type=int, default=5000, help='sozluk daha buyukse en sik N kelime (Weibo)')
-    t = sub.add_parser('train', help='onbellek -> egitim (GPU)')
+    p.add_argument('--bigcn', help='Bi-GCN tree file (default data/raw/bigcn/...)')
+    p.add_argument('--raw', help='Twitter: rumor_detection_acl2017 directory | Weibo: rumdect.zip')
+    p.add_argument('--max-nodes', type=int, help='max. nodes per tree (default Weibo 500, Twitter unlimited)')
+    p.add_argument('--max-events', type=int, default=0, help='Weibo quick test: N random events')
+    p.add_argument('--vocab', type=int, default=5000, help='if the vocabulary is larger, the N most frequent words (Weibo)')
+    t = sub.add_parser('train', help='cache -> training (GPU)')
     t.add_argument('cache')
     t.add_argument('--out', required=True)
     t.add_argument('--seeds', type=int, default=3)
@@ -602,7 +604,7 @@ def main():
     t.add_argument('--patience', type=int, default=10)
     t.add_argument('--batch', type=int, default=128)
     t.add_argument('--null-seed', type=int, default=0)
-    t.add_argument('--smoke', type=int, default=0, help='hizli deneme: rastgele N olay')
+    t.add_argument('--smoke', type=int, default=0, help='quick test: N random events')
     t.add_argument('--B', type=int, default=10000)
     args = ap.parse_args()
     prep(args) if args.cmd == 'prep' else train(args)

@@ -1,43 +1,44 @@
-"""E13: PHEME'de guclu metin baseline'i - metin modeli, kenarsiz tum gonderiler, gercek graf ve null graf ayni
-girdiyle (danisman 3 Kasim: gonderim oncesi sart; notes/60 Felicissimo, notes/62 Fuse-T; konumlandirma notu §6).
+"""E13: strong text baselines on PHEME - text model, all posts without edges, real graph and null graph with the
+same input.
 
-Soru: Onceki deneylerde (E8 / E9 / E12) GNN'lerin dugum ozellikleri ya metinsizdi (08: kullanici + zaman) ya da
-TF vektoruydu (BiGCN). Hakem itirazi: "guclu bir dil modeli temsiliyle topoloji katkisi ortaya cikar." Burada her
-dugum onceden egitilmis bir dil modelinin temsilini tasiyor; ayni temsillerle kaynak gonderi, kenarsiz tum gonderiler,
-gercek agac, null agaclar ve "metin + graf ozeti (kenar yok)" kollari olay-ayrik (LOEO) testte karsilastiriliyor.
-Ayrica ince ayarli (fine-tuned) dil modeli metin-only ust sinir olarak.
+Question: in the earlier experiments (E8 / E9 / E12) the GNN node features were either text-free (PHEME: user + time)
+or TF vectors (Bi-GCN). A natural objection: "with a strong language-model representation the contribution of
+topology would show up." Here every node carries the representation of a pretrained language model; with the same
+representations the arms source post, all posts without edges, real tree, null trees and "text + graph summary (no
+edges)" are compared under event-disjoint (LOEO) testing. A fine-tuned language model serves as a text-only upper
+reference.
 
-Agac: E9'un tree_of'u (08 Bolum 3 kurallari; dugum sirasi zaman-topolojik, kok = 0). Metin on-isleme: @kullanici ->
-'@USER', URL -> 'HTTPURL' (BERTweet sozlesmesi), HTML kacislari cozulur.
+Tree: E9's tree_of (rules of the PHEME parser; node order time-topological, root = 0). Text preprocessing:
+@user -> '@USER', URL -> 'HTTPURL' (BERTweet convention), HTML escapes decoded.
 
-Asamalar:
-  embed  (GPU) her tweet -> dondurulmus dil modeli temsili (son katman, maskeli ortalama, max_len 128) + agaclar,
-         null agaclar ve ozetler -> onbellek pickle'i (Drive). Kodlayici: --encoder roberta (roberta-base) |
+Stages:
+  embed  (GPU) every tweet -> frozen language-model representation (last layer, masked mean, max_len 128) + trees,
+         null trees and summaries -> cache pickle (Drive). Encoder: --encoder roberta (roberta-base) |
          bertweet (vinai/bertweet-base).
-  frozen (GPU, hizli) dondurulmus temsiller ustunde kollar (08'in egitim dongusu: tam batch, agirlikli CE, Adam
-         2e-3 / wd 5e-4, 200 epoch, en iyi dogrulama macro-F1):
-           kaynak         MLP(e_kaynak)
-           ozet           MLP(e_kaynak + yapi / zaman ozetleri S+Z; E7'nin tree_features'i, kenar yok)
-           <graf>_sage    dugum = e + kaynak bayragi; 2x SAGE(64), yonsuz -> ort + maks havuz, e_kaynak'in
-                          izdusumu ile concat (yani kaynak kolunu kapsiyor)
-           <graf>_bigcn   BiGCN (TD + BU, kok pekistirme; E12 ile ayni mimari, yogun girdi)
-         graf: emp (gercek agac) | kenarsiz (kenar yok: dugum MLP'si + havuz) | dp (DP-Null: zaman sirasi ve cikis
-         dereceleri sabit, ebeveynler yeniden secilir) | perm (topoloji sabit, kok-disi dugumlerin metinleri agac
-         icinde karisik). TS-Null burada yok: dugumlerde zaman ozelligi olmadigi icin emp ile ayni olurdu.
-  ft     (GPU, yavas) ince ayar, AutoModelForSequenceClassification, lr 2e-5, batch 32, 4 epoch, wd 0.01,
-         %10 isinma, agirlikli CE, epoch sonunda dogrulama macro-F1 ile en iyi epoch:
-           ft_kaynak      kaynak metin (max_len 128)
-           ft_yanit       kaynak + yanitlar zaman sirasiyla, sep ile birlesik (max_len 256; BERTweet 128) -
-                          "tum gonderiler, kenar yok" kolunun ince ayarli hali
+  frozen (GPU, fast) arms on frozen representations (training loop of the PHEME GNNs: full batch, weighted CE, Adam
+         2e-3 / wd 5e-4, 200 epochs, best validation macro-F1):
+           kaynak         (source) MLP(e_source)
+           ozet           (summary) MLP(e_source + structure / time summaries S+Z; E7's tree_features, no edges)
+           <graph>_sage   node = e + source flag; 2x SAGE(64), undirected -> mean + max pooling, concatenated with a
+                          projection of e_source (so it contains the source arm)
+           <graph>_bigcn  Bi-GCN (TD + BU, root enhancement; the same architecture as E12, dense input)
+         graph: emp (real tree) | kenarsiz (edgeless: node MLP + pooling) | dp (DP-Null: time order and out-degrees
+         fixed, parents re-drawn) | perm (fixed topology, texts of non-root nodes shuffled within the tree). No TS-Null
+         here: nodes have no time feature, so it would equal emp.
+  ft     (GPU, slow) fine-tuning, AutoModelForSequenceClassification, lr 2e-5, batch 32, 4 epochs, wd 0.01,
+         10% warm-up, weighted CE, best epoch by validation macro-F1 at the end of each epoch:
+           ft_kaynak      source text (max_len 128)
+           ft_yanit       (replies) source + replies in time order, joined with sep (max_len 256; BERTweet 128) -
+                          the fine-tuned version of the "all posts, no edges" arm
 
-Split'ler E9 / 08 ile birebir (make_split 70 / 15 / 15, make_loeo_split; dogrulama = egitimin %15'i). Test kumesi
-E9'un alt kumelerine (hepsi / orta / derin) ayrilarak olculur. Gorevler rumour (ikili) ve 4sinif; metrikler macro-F1,
-rumour AUC (4sinif'ta 1 - p(non-rumour)), accuracy. Satirlar E9 bicimi (stage 'gnn') -> rapor
-src.models.pheme_deep_threads.report, olay GA'lari cluster_bootstrap ile (ref: kaynak, emp_bigcn, emp_sage, ft_kaynak).
+Splits identical to E9 (make_split 70 / 15 / 15, make_loeo_split; validation = 15% of training). The test set is
+evaluated on E9's subsets (hepsi / orta / derin = all / medium / deep). Tasks rumour (binary) and 4sinif (four-class);
+metrics macro-F1, rumour AUC (for 4sinif 1 - p(non-rumour)), accuracy. Rows in E9 format (stage 'gnn') -> report
+src.models.pheme_deep_threads.report, event CIs with cluster_bootstrap (ref: kaynak, emp_bigcn, emp_sage, ft_kaynak).
 
-Kullanim (Colab; parsed_threads.pkl = 08 Bolum 1'in Drive onbellegi):
+Usage (Colab; parsed_threads.pkl = cache of src.data.pheme_parse on Drive):
     python -m src.models.pheme_text_baseline embed <Drive>/data/parsed_threads.pkl --cache <Drive>/data/17_roberta.pkl
-        [--encoder roberta|bertweet] [--hf-model ad]
+        [--encoder roberta|bertweet] [--hf-model name]
     python -m src.models.pheme_text_baseline frozen <cache> --out results/17_roberta.pkl [--seeds 5]
     python -m src.models.pheme_text_baseline ft <parsed_threads.pkl> <cache> --out results/17_roberta.pkl [--seeds 3]
     python -m src.models.pheme_deep_threads --report results/17_roberta.pkl
@@ -59,7 +60,7 @@ from src.models.pheme_deep_threads import (LABEL2IDX, MIN_TEST, SUBSETS, auc_bin
 
 ENCODERS = {'roberta': 'roberta-base', 'bertweet': 'vinai/bertweet-base'}
 GRAPHS = ['emp', 'kenarsiz', 'dp', 'perm']
-# Oncelik sirasi: kosu yarida kalirsa once en cok soru cevaplayanlar biter
+# priority order: if a run is interrupted, the most informative models are finished first
 FROZEN_MODELS = ['kaynak', 'kenarsiz_bigcn', 'emp_bigcn', 'dp_bigcn', 'ozet', 'perm_bigcn',
                  'kenarsiz_sage', 'emp_sage', 'dp_sage', 'perm_sage']
 FT_MODELS = ['ft_kaynak', 'ft_yanit']
@@ -83,14 +84,14 @@ def norm_text(tw):
 # --- embed --------------------------------------------------------------------------------------------------
 
 def encode(texts, name, device, max_len=128, bs=256):
-    """Dondurulmus kodlayici: son katman, maskeli ortalama -> float16 [len(texts) x d]."""
+    """Frozen encoder: last layer, masked mean -> float16 [len(texts) x d]."""
     import torch
     from transformers import AutoModel, AutoTokenizer, logging as hf_logging
 
-    hf_logging.set_verbosity_error()  # 'pooler UNEXPECTED' vb. yukleme raporlari
+    hf_logging.set_verbosity_error()  # loading reports such as 'pooler UNEXPECTED'
     tok = AutoTokenizer.from_pretrained(name, normalization=False) if 'bertweet' in name else AutoTokenizer.from_pretrained(name)
     model = AutoModel.from_pretrained(name).to(device).eval()
-    order = np.argsort([len(t) for t in texts], kind='stable')  # benzer uzunluklar ayni batch'te -> az dolgu
+    order = np.argsort([len(t) for t in texts], kind='stable')  # similar lengths in the same batch -> little padding
     out = np.zeros((len(texts), model.config.hidden_size), dtype=np.float16)
     t0 = time.time()
     with torch.no_grad(), torch.autocast(device.type, dtype=torch.float16, enabled=device.type == 'cuda'):
@@ -101,12 +102,12 @@ def encode(texts, name, device, max_len=128, bs=256):
             m = enc['attention_mask'][..., None].float()
             out[idx] = ((h * m).sum(1) / m.sum(1)).cpu().numpy().astype(np.float16)
             if (i // bs) % 50 == 0:
-                print(f'  {i + len(idx)} / {len(texts)} tweet ({time.time() - t0:.0f} sn)', flush=True)
+                print(f'  {i + len(idx)} / {len(texts)} tweets ({time.time() - t0:.0f} s)', flush=True)
     return out
 
 
 def build_trees(threads, null_seed=0):
-    """-> agaclar (parent, t, n), null agaclar, ozetler, metinler (dugum sirasinda)."""
+    """-> trees (parent, t, n), null trees, summaries, texts (in node order)."""
     rng = np.random.default_rng(null_seed)
     parents, dps, perms, ts, texts, S, Z, n_nodes, max_depth = [], [], [], [], [], [], [], [], []
     for th in threads:
@@ -125,7 +126,7 @@ def build_trees(threads, null_seed=0):
     n_nodes, max_depth = np.array(n_nodes), np.array(max_depth)
     ptr = np.concatenate([[0], np.cumsum(n_nodes)])
     summ = np.nan_to_num(np.column_stack([np.array(S, dtype=np.float64), np.array(Z, dtype=np.float64)]))
-    summ = ((summ - summ.mean(0)) / np.where(summ.std(0) > 0, summ.std(0), 1.0)).astype(np.float32)  # etiketsiz, global
+    summ = ((summ - summ.mean(0)) / np.where(summ.std(0) > 0, summ.std(0), 1.0)).astype(np.float32)  # label-free, global
     return {'ptr': ptr, 'parent': np.concatenate(parents), 'parent_dp': np.concatenate(dps),
             'perm': np.concatenate(perms) + np.repeat(ptr[:-1], n_nodes), 'summ': summ, 'texts': texts,
             'n_nodes': n_nodes, 'subsets': {s: np.where((n_nodes >= a) & (max_depth >= b))[0] for s, (a, b) in SUBSETS.items()}}
@@ -142,14 +143,14 @@ def embed(args):
              event=np.array([th['event'] for th in threads]), encoder=name, null_seed=args.null_seed, smoke=args.smoke)
     texts = C.pop('texts')
     empty = sum(1 for s in texts if not s)
-    print(f'{len(threads)} thread, {len(texts)} tweet (bos metin {empty}) | agaclar + null agaclar '
-          f'({time.time() - t0:.0f} sn) | kodlayici {name}', flush=True)
+    print(f'{len(threads)} threads, {len(texts)} tweets (empty text {empty}) | trees + null trees '
+          f'({time.time() - t0:.0f} s) | encoder {name}', flush=True)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     C['E'] = encode(texts, name, device)
     os.makedirs(os.path.dirname(args.cache) or '.', exist_ok=True)
     with open(args.cache, 'wb') as f:
         pickle.dump(C, f, protocol=4)
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.cache} ({os.path.getsize(args.cache) / 2 ** 20:.0f} MB)')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.cache} ({os.path.getsize(args.cache) / 2 ** 20:.0f} MB)')
 
 
 def load_threads(path, smoke=0):
@@ -160,20 +161,20 @@ def load_threads(path, smoke=0):
     return threads
 
 
-# --- ortak: sonuc dosyasi ve satirlar -----------------------------------------------------------------------
+# --- shared: result file and rows --------------------------------------------------------------------------
 
 def open_results(out, C):
     config = {'encoder': C['encoder'], 'null_seed': C['null_seed'], 'smoke': C['smoke'], 'n': len(C['y4'])}
     if os.path.exists(out):
         with open(out, 'rb') as f:
             R = pickle.load(f)
-        assert R['config'] == config, f"{out} farkli ayarla kaydedilmis: {R['config']} != {config}"
-        print(f"onceki sonuclar: {len(R['done'])} kosu")
+        assert R['config'] == config, f"{out} was saved with different settings: {R['config']} != {config}"
+        print(f"previous results: {len(R['done'])} runs")
     else:
         R = {'config': config, 'rows': [], 'done': set()}
     n = C['n_nodes']
     R.update(gnn_models=MODELS, gnn_pairs=PAIRS, gnn_keys=KEYS, ga_refs=GA_REFS, ga_subsets=('hepsi', 'derin'),
-             describe=f"E13 {C['encoder']}: {len(n)} thread, {n.sum()} dugum | alt kumeler "
+             describe=f"E13 {C['encoder']}: {len(n)} threads, {n.sum()} nodes | subsets "
                       + ', '.join(f'{s} {len(v)}' for s, v in C['subsets'].items()))
 
     def save():
@@ -211,7 +212,7 @@ def frozen_models(d, s_dim, k):
     from torch import nn
 
     def gcn_prop(h, src, dst, n):
-        # PyG GCNConv (add_self_loops, normalize) - E12 ile ayni
+        # PyG GCNConv (add_self_loops, normalize) - as in E12
         deg = torch.ones(n, device=h.device).index_add_(0, dst, torch.ones(len(dst), device=h.device))
         dis = deg.pow(-0.5)
         return (h * (dis * dis)[:, None]).index_add_(0, dst, h[src] * (dis[src] * dis[dst])[:, None])
@@ -224,7 +225,7 @@ def frozen_models(d, s_dim, k):
         return torch.zeros(g, x.shape[1], device=x.device).scatter_reduce_(0, idx, x, 'amax', include_self=False)
 
     class MLP(nn.Module):
-        """08'in MLPBaseline'i: girdi e_kaynak (+ ozet)."""
+        """The PHEME MLPBaseline: input e_source (+ summary)."""
 
         def __init__(self, with_summ, hid=64, dropout=0.3):
             super().__init__()
@@ -237,7 +238,7 @@ def frozen_models(d, s_dim, k):
             return self.lin(F.dropout(F.relu(self.l2(h)), self.dropout, self.training))
 
     class SAGE(nn.Module):
-        """PyG SAGEConv (mean): lin_l(ort. komsu) + lin_r(x)."""
+        """PyG SAGEConv (mean): lin_l(mean neighbour) + lin_r(x)."""
 
         def __init__(self, din, hid):
             super().__init__()
@@ -250,7 +251,7 @@ def frozen_models(d, s_dim, k):
             return self.l(agg / deg.clamp(min=1)[:, None]) + self.r(x)
 
     class SageNet(nn.Module):
-        """08'in ThreadGraphClassifier'i; news_x yerine e_kaynak'in izdusumu."""
+        """The PHEME ThreadGraphClassifier; a projection of e_source instead of news_x."""
 
         def __init__(self, hid=64, dropout=0.3):
             super().__init__()
@@ -269,7 +270,7 @@ def frozen_models(d, s_dim, k):
             return self.lin(F.dropout(F.relu(self.hidden(g)), self.dropout, self.training))
 
     class Branch(nn.Module):
-        """BiGCN'in TDrumorGCN / BUrumorGCN'i (E12 ile ayni; yogun girdi)."""
+        """Bi-GCN's TDrumorGCN / BUrumorGCN (as in E12; dense input)."""
 
         def __init__(self, hid=64, out=64):
             super().__init__()
@@ -298,7 +299,7 @@ def frozen_models(d, s_dim, k):
 
 
 def full_batch(C, graph, device):
-    """Tum thread'ler tek ayrik-birlesim graf (08 Bolum 4 gibi); graflar arasi kenar yok."""
+    """All threads as one disjoint-union graph; no edges between graphs."""
     import torch
 
     ptr, n = C['ptr'], C['n_nodes']
@@ -328,7 +329,7 @@ def frozen(args):
     print(R['describe'], flush=True)
     specs = list(gnn_specs(C, range(args.seeds)))
     models = [m for m in args.models if m in FROZEN_MODELS]
-    print(f'E13 frozen: device {device} | {len(specs)} split x {len(models)} model x {len(args.tasks)} gorev', flush=True)
+    print(f'E13 frozen: device {device} | {len(specs)} splits x {len(models)} models x {len(args.tasks)} tasks', flush=True)
     batches = {}
     for task in args.tasks:
         y, k, _ = task_labels(C, task)
@@ -345,7 +346,7 @@ def frozen(args):
                 if key in R['done']:
                     continue
                 t1 = time.time()
-                # 08'in train_eval_once'i: agirlikli CE, Adam(0.002, wd 5e-4), tam batch, en iyi val macro-F1
+                # train_eval_once of the PHEME GNNs: weighted CE, Adam(0.002, wd 5e-4), full batch, best val macro-F1
                 torch.manual_seed(seed)
                 net = make().to(device)
                 counts = np.maximum(np.bincount(y[tr], minlength=k), 1)
@@ -371,9 +372,9 @@ def frozen(args):
                 R['done'].add(key)
                 save()
                 print(f'  [{task:7s} {model:15s} {P}/{grp:17s} s{seed}] ' + ' | '.join(msg)
-                      + f' ({time.time() - t1:.0f} sn) | toplam {(time.time() - t0) / 60:.0f} dk', flush=True)
+                      + f' ({time.time() - t1:.0f} s) | total {(time.time() - t0) / 60:.0f} min', flush=True)
     save()
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.out}')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.out}')
 
 
 # --- ft -------------------------------------------------------------------------------------------------------
@@ -395,7 +396,7 @@ def ft(args):
     from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
     from transformers import logging as hf_logging
 
-    hf_logging.set_verbosity_error()  # her kosuda tekrarlanan yukleme raporlari ve ilerleme cubugu
+    hf_logging.set_verbosity_error()  # loading reports and progress bar repeated in every run
     hf_logging.disable_progress_bar()
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -404,14 +405,14 @@ def ft(args):
         C = pickle.load(f)
     threads = load_threads(args.threads_pkl, C['smoke'])
     assert len(threads) == len(C['y4']) and all(LABEL2IDX[th['label']] == c for th, c in zip(threads, C['y4'])), \
-        'parsed_threads.pkl onbellekle uyusmuyor'
+        'parsed_threads.pkl does not match the cache'
     name = C['encoder']
     tok = AutoTokenizer.from_pretrained(name, normalization=False) if 'bertweet' in name else AutoTokenizer.from_pretrained(name)
-    cap = 128 if 'bertweet' in name else 256  # BERTweet: 130 konum
+    cap = 128 if 'bertweet' in name else 256  # BERTweet: 130 positions
     R, save = open_results(args.out, C)
     specs = list(gnn_specs(C, range(args.seeds)))
     models = [m for m in args.models if m in FT_MODELS]
-    print(f'E13 ft: device {device} | {name} | {len(specs)} split x {len(models)} model x {len(args.tasks)} gorev', flush=True)
+    print(f'E13 ft: device {device} | {name} | {len(specs)} splits x {len(models)} models x {len(args.tasks)} tasks', flush=True)
     enc = {}
     for model in models:
         texts = ft_texts(threads, tok.sep_token, model == 'ft_yanit')
@@ -419,7 +420,7 @@ def ft(args):
         e = tok(texts, truncation=True, max_length=L)
         enc[model] = e['input_ids']
         lens = np.array([len(x) for x in e['input_ids']])
-        print(f'  {model}: max_len {L}, token medyani {np.median(lens):.0f}, kesilen {(lens >= L).mean():.1%}', flush=True)
+        print(f'  {model}: max_len {L}, median tokens {np.median(lens):.0f}, truncated {(lens >= L).mean():.1%}', flush=True)
 
     def batches(ids, idx, bs, shuffle_rng=None):
         idx = shuffle_rng.permutation(idx) if shuffle_rng is not None else idx
@@ -475,21 +476,21 @@ def ft(args):
                 save()
                 del net, opt
                 print(f'  [{task:7s} {model:10s} {P}/{grp:17s} s{seed}] ' + ' | '.join(msg)
-                      + f' (ep {best_ep}, {time.time() - t1:.0f} sn) | toplam {(time.time() - t0) / 60:.0f} dk', flush=True)
+                      + f' (ep {best_ep}, {time.time() - t1:.0f} s) | total {(time.time() - t0) / 60:.0f} min', flush=True)
     save()
-    print(f'bitti: {(time.time() - t0) / 60:.1f} dk | {args.out}')
+    print(f'done: {(time.time() - t0) / 60:.1f} min | {args.out}')
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
-    e = sub.add_parser('embed', help='tweet -> dondurulmus temsil + agaclar (GPU)')
+    e = sub.add_parser('embed', help='tweet -> frozen representation + trees (GPU)')
     e.add_argument('threads_pkl')
     e.add_argument('--cache', required=True)
     e.add_argument('--encoder', default='roberta', choices=list(ENCODERS))
-    e.add_argument('--hf-model', help='kodlayici adini ezer (yerel smoke test: kucuk model)')
+    e.add_argument('--hf-model', help='overrides the encoder name (local smoke test: small model)')
     e.add_argument('--null-seed', type=int, default=0)
-    e.add_argument('--smoke', type=int, default=0, help='hizli deneme: rastgele N thread')
+    e.add_argument('--smoke', type=int, default=0, help='quick test: N random threads')
     for cmd, models, seeds in (('frozen', FROZEN_MODELS, 5), ('ft', FT_MODELS, 3)):
         p = sub.add_parser(cmd)
         if cmd == 'ft':
