@@ -1,0 +1,21 @@
+# Datasets, caches and results are not part of the repository
+/data/
+/checkpoints/
+/experiments/
+/results/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Environment / OS
+.env
+*.log
+.DS_Store
+Thumbs.db

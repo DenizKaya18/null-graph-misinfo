@@ -1,0 +1,24 @@
+# Packages used by the paper's experiments (src/), pinned to the versions they were tested with.
+#
+# GPU experiments (Bi-GCN, GraphSAGE, language-model features, model-selection analysis) ran on
+# Google Colab (Python 3.13.16, CUDA 13.0, NVIDIA A100), with the versions below as of 2 December 2026.
+# torch is preinstalled on Colab and is NOT installed from this file (reinstalling it there is slow
+# and can break CUDA); elsewhere install it first from https://pytorch.org:
+#     torch==2.14.1  (Colab: 2.14.1+cu130)
+# PyG's optional extensions (pyg_lib, torch_scatter, torch_sparse, ...) are not needed.
+#
+# CPU experiments (hand-crafted tree features with HistGradientBoosting, shortcut probes, null-graph
+# validation, split export) also run with this file; the local runs used Python 3.14.6 with
+# numpy 2.5.4, scipy 1.18.1, scikit-learn 1.9.1, matplotlib 3.11.2.
+#
+# Splits and null graphs use numpy.random.default_rng and do not depend on these versions
+# (see splits/manifest.json for checksums). Model results may differ slightly across versions.
+#
+
+torch-geometric==2.8.1
+transformers==5.23.0
+tokenizers==0.23.3
+numpy==2.4.6
+scipy==1.16.3
+scikit-learn==1.6.1
+matplotlib==3.10.0
